@@ -249,17 +249,20 @@ def test_audio_ends_at_the_click_even_if_the_assistant_takes_its_time(resident, 
     monkeypatch.setattr(tray, "record", recorder.record)
     monkeypatch.setattr(resident.tray, "_current_folder",
                         tray.TrayApp._current_folder.__get__(resident.tray))
-    created = []
+    # Начало дорожки — общий ноль сессии (`_Track.started`, 0.6.2), а не момент
+    # создания её файла: до первых данных дорожка дописывает тишину от этого нуля,
+    # и на медленной машине файл создаётся на десятые доли секунды позже.
+    started = []
+    start_writer = recorder._Track._start_writer
 
-    class Writer(tr._DummyWriter):
-        def __init__(self, path, channels, rate):
-            super().__init__(path, channels, rate)
-            created.append(time.monotonic())
+    def spy(self, dev, t0=None):
+        start_writer(self, dev, t0)
+        started.append((self.writer, self.started))
 
-    monkeypatch.setattr(recorder, "OpusWriter", Writer)
+    monkeypatch.setattr(recorder._Track, "_start_writer", spy)
     resident.stub.mode = "slow-finalize"  # ассистент финализируется ≥ 1 с
     assert resident.tray.start_recording(tray_control.MANUAL)
-    _wait_for(lambda: resident.tray.pcm_tap.active() and len(created) == 2)
+    _wait_for(lambda: resident.tray.pcm_tap.active() and len(started) == 2)
     resident.live_attach()
     _wait_for(lambda: resident.live.status()["active"])
     time.sleep(0.5)
@@ -268,7 +271,7 @@ def test_audio_ends_at_the_click_even_if_the_assistant_takes_its_time(resident, 
     took = time.monotonic() - click
     assert took < 1.0  # остановка и сохранение записи ассистента не ждут…
     _wait_for(lambda: not resident.live.finishing())  # …он дописывает своё после
-    for writer, began in zip(tr._DummyWriter.instances, created):
+    for writer, began in started:
         seconds = len(writer.data) / (2 * writer.channels * writer.rate)
         # …а звук кончился в момент нажатия (буфер 1024 кадра — 64 мс).
         assert abs(seconds - (click - began)) < 0.15, (seconds, click - began)
