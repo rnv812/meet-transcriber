@@ -630,9 +630,9 @@ test("готовая запись: вкладки «Расшифровка · И
   expect(await screen.findByText("Итогов пока нет")).toBeVisible();
   expect(screen.getByRole("tab", { name: "Итоги" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText("Привет всем")).not.toBeVisible();
-  // Без провайдера — ссылка в настройки, раздел «Модели ИИ».
+  // Без провайдера — ссылка в настройки, раздел «Нейросеть».
   await userEvent.click(await screen.findByRole("button", { name: "Открыть настройки" }));
-  expect(onOpenSettings).toHaveBeenCalledWith("models");
+  expect(onOpenSettings).toHaveBeenCalledWith("ai");
   expect(api.getSummary).toHaveBeenCalledWith(ep, "r1");
   // Прошлые вопросы (qa.jsonl) — во вкладке «Агент»: пока её не открывали, не запрашиваются.
   expect(api.getQa).not.toHaveBeenCalled();

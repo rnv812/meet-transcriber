@@ -1005,7 +1005,7 @@ def codex_model_error(value) -> str | None:
 
 # urllib не умеет SOCKS: локальная модель «через прокси» с таким адресом не пойдёт.
 SOCKS_LOCAL_ERROR = ("SOCKS-прокси для локальной модели не поддерживается — укажите HTTP-прокси "
-                     "или выключите «Локальную модель — через прокси»")
+                     "или выключите «Локальную нейросеть — через прокси»")
 
 
 @dataclass(frozen=True)
@@ -1040,7 +1040,7 @@ class Llm:
     уровней окно берёт из самих CLI (`meet.llm.cli_models`). Пустые в файл не
     пишутся, пока их там нет (`save`).
 
-    `local_via_proxy` — «Локальную модель — через прокси»: по умолчанию
+    `local_via_proxy` — «Локальную нейросеть — через прокси»: по умолчанию
     сервер локальной модели в своей сети (localhost, частные адреса) идёт
     напрямую; включают там, где он доступен только через прокси
     (см. meet.llm.openai_compat).
@@ -1126,7 +1126,7 @@ class Llm:
             if unknown:
                 raise ValueError(f"неизвестная модель: {', '.join(unknown)}")
         if "local_via_proxy" in update and not isinstance(update["local_via_proxy"], bool):
-            raise ValueError("«Локальную модель — через прокси» — да или нет")
+            raise ValueError("«Локальную нейросеть — через прокси» — да или нет")
         if "effort" in update and update["effort"] not in ("", None, *CLAUDE_EFFORTS):
             raise ValueError(f"неизвестный уровень рассуждений: {update['effort']}")
         for key in ("codex_effort", "agy_effort"):

@@ -269,7 +269,7 @@ def test_timeout_is_marked(server):
 
 
 def test_via_proxy_sends_even_local_addresses_through_the_proxy(server, monkeypatch):
-    # «Локальную модель — через прокси»: прокси (здесь мёртвый) — и для 127.0.0.1.
+    # «Локальную нейросеть — через прокси»: прокси (здесь мёртвый) — и для 127.0.0.1.
     # Общий opener urllib собран раньше, без прокси (как в задаче, где прокси
     # задают переменными уже после первого запроса), — он не должен решать.
     import urllib.request

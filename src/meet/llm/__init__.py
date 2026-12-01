@@ -19,7 +19,7 @@ PROVIDERS = ("claude-code", "codex", "opencode", "agy", "openai-compatible")
 # модель, текст встречи не должен сам уйти облачному провайдеру из конфига
 # OpenCode, едва тот появился на машине. Antigravity CLI (`agy`) — тоже только
 # явным выбором: на потребительских тарифах Google встраивание agy в чужие
-# приложения не поддерживает, рекомендован ключ API (окно «Модели и анализ»).
+# приложения не поддерживает, рекомендован ключ API (окно «Нейросеть»).
 AUTO_PROVIDERS = ("claude-code", "codex", "openai-compatible")
 
 __all__ = ["AUTO_PROVIDERS", "DEFAULT_CLAUDE_MODEL", "LABELS", "NO_VISION_NOTE", "PROVIDERS", "AgentReply",
@@ -213,7 +213,7 @@ def choice_error(cfg: "Settings", name: str) -> str | None:
     if name not in PROVIDERS:
         return f"неизвестная модель: {name}"
     if name not in cfg.llm.enabled:
-        return f"модель «{LABELS[name]}» не включена в настройках («Настройки → Модели ИИ»)"
+        return f"нейросеть «{LABELS[name]}» не включена в настройках («Настройки → Нейросеть»)"
     if provider_ready(name, cfg, need_login=False):
         return None
     return not_found(name, cfg)

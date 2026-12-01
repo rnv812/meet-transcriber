@@ -127,7 +127,7 @@ def test_explicit_choice_must_be_enabled(monkeypatch):
     cfg = _cfg("openai-compatible", ["openai-compatible"])
     assert llm.resolve(cfg, "claude-code") == (None, None)
     assert "не включена" in llm.choice_error(cfg, "claude-code")
-    assert "«Настройки → Модели ИИ»" in llm.choice_error(cfg, "claude-code")
+    assert "«Настройки → Нейросеть»" in llm.choice_error(cfg, "claude-code")
     assert "неизвестная модель" in llm.choice_error(cfg, "gpt")
     assert llm.resolve(cfg, "auto") == (None, None)
 
@@ -219,12 +219,12 @@ def test_assist_provider_flag_does_not_enable_a_disabled_model():
     cfg = _cfg("openai-compatible", ["openai-compatible"])
     with pytest.raises(SystemExit, match="не включена") as refused:
         app._pick_runner("claude-code", cfg)
-    assert "«Настройки → Модели ИИ»" in str(refused.value)
+    assert "«Настройки → Нейросеть»" in str(refused.value)
     assert app._pick_runner("openai-compatible", cfg)[0] == "openai-compatible"
 
 
 def test_local_via_proxy_setting():
-    # «Локальную модель — через прокси»: по умолчанию нет; только да/нет.
+    # «Локальную нейросеть — через прокси»: по умолчанию нет; только да/нет.
     assert settings.Settings().llm.local_via_proxy is False
     cfg = settings.Settings.from_raw({"version": 2, "llm": {"local_via_proxy": True}})
     assert cfg.llm.local_via_proxy is True and cfg.llm.to_raw()["local_via_proxy"] is True
