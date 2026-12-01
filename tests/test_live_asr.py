@@ -129,6 +129,29 @@ def test_window_goes_through_a_wav_file_and_gets_meeting_timecodes():
     assert segs[0].start == 100.2 and segs[1].start == 102.0
 
 
+class FakeDualModel(FakeModel):
+    """Двуглавая GigaAM (v4): transcribe отдаёт обе головы, e2e и raw."""
+
+    def transcribe(self, path, word_timestamps=False):
+        e2e = super().transcribe(path, word_timestamps)
+        raw = types.SimpleNamespace(text="добрый день начнём",
+                                    words=[types.SimpleNamespace(text="добрый", start=0.2, end=0.6),
+                                           types.SimpleNamespace(text="день", start=0.7, end=1.1)])
+        return {"e2e": e2e, "raw": raw}
+
+
+def test_window_of_a_dual_head_model_gives_e2e_segments():
+    g = _live(model=FakeDualModel())
+    g.load()
+    try:
+        audio = (np.sin(np.arange(3 * SR) / 10) * 0.3).astype(np.float32)
+        segs = g.transcribe_window(audio, offset_s=100.0)
+    finally:
+        g.unload()
+    assert [s.text for s in segs] == ["Добрый день.", "Начнём"]
+    assert segs[0].start == 100.2 and segs[1].start == 102.0
+
+
 def test_wav_written_at_16k_and_temp_dir_removed():
     model = FakeModel()
     g = _live(model=model)

@@ -86,6 +86,24 @@ CATALOGUE = (
         "language": "ru",
     },
     {
+        "id": GIGAAM_PREFIX + "v4_rnnt",
+        "kind": ASR,
+        "backend": "gigaam",
+        "title": "GigaAM-v4 — русский",
+        "note": "новее v3: по замерам Сбера ошибок примерно на треть меньше; с пунктуацией",
+        "size_gb": 0.49,
+        "language": "ru",
+    },
+    {
+        "id": GIGAAM_PREFIX + "v4_ctc",
+        "kind": ASR,
+        "backend": "gigaam",
+        "title": "GigaAM-v4 CTC — русский",
+        "note": "быстрее, чуть менее точно",
+        "size_gb": 0.47,
+        "language": "ru",
+    },
+    {
         # MLX Whisper (meet.mlx_asr) — модели на видеоядрах Apple Silicon. Только
         # Mac (`platform`): на других машинах их не видно и не скачать. turbo —
         # отдельная модель (только MLX); остальные — чекпоинты MLX моделей

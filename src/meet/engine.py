@@ -90,8 +90,8 @@ def python_path(env_dir: str, profile: str) -> str:
 # или перепакованный архив не установится. GitHub обещает стабильность
 # архивов коммитов; если он их всё же перепакует, установка упадёт с
 # несовпадением хеша — тогда хеш обновляют здесь и в pyproject.toml.
-GIGAAM_COMMIT = "7447938d791c4f3e643386ee22c33777004293a5"
-GIGAAM_SHA256 = "17c9a57a8c76659feb112b4a6299391757d137fc50e5375d5613c46c379f3653"
+GIGAAM_COMMIT = "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d"
+GIGAAM_SHA256 = "f51f099812cb297b2cf1e8e27e0e4740b59cb92b75e10e81ce3b275addf501a3"
 GIGAAM = (
     "gigaam @ https://github.com/salute-developers/GigaAM/archive/"
     f"{GIGAAM_COMMIT}.zip#sha256={GIGAAM_SHA256}"

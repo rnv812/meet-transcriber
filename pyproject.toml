@@ -60,7 +60,7 @@ engine-cuda = [
 # GigaAM — отдельным extra и отдельным шагом установщика: его сбой (сеть,
 # перепакованный архив) не валит установку движка (engine.OPTIONAL_PACKAGES).
 gigaam = [
-    "gigaam @ https://github.com/salute-developers/GigaAM/archive/7447938d791c4f3e643386ee22c33777004293a5.zip#sha256=17c9a57a8c76659feb112b4a6299391757d137fc50e5375d5613c46c379f3653",
+    "gigaam @ https://github.com/salute-developers/GigaAM/archive/e9bbf2e773eedd217c6f0d3b89b9728c41332b7d.zip#sha256=f51f099812cb297b2cf1e8e27e0e4740b59cb92b75e10e81ce3b275addf501a3",
 ]
 # MLX Whisper (Apple Silicon) — отдельным extra и отдельным шагом установщика
 # только на macOS 14+: колёса MLX 0.30+ выходят лишь для macOS 14 и новее, а

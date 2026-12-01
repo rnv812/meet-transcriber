@@ -171,7 +171,7 @@ class GigaamLive:
         pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
         gigaam_asr._write_wav(path, pcm, SAMPLE_RATE)
         try:
-            result = self._model.transcribe(str(path), word_timestamps=True)
+            result = gigaam_asr.e2e_result(self._model.transcribe(str(path), word_timestamps=True))
         finally:
             # Звук встречи во временной папке не лежит, даже если ассистента
             # потом убьют и unload() не случится.

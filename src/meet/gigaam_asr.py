@@ -13,9 +13,14 @@ faster-whisper medium, с пунктуацией, заглавными и пос
 между словами). Тихой точки нет — жёсткий разрез с нахлёстом `HARD_OVERLAP_S`,
 а повторившиеся в нахлёсте слова отбрасываются по времени.
 
-Только публичный API GigaAM: `load_model(...)` и `model.transcribe(wav,
-word_timestamps=True)` на каждый кусок. Пакетный режим (в 7 раз быстрее на
-GPU) — внутренности библиотеки, и обновление их сломает; на CPU выигрыша нет.
+Основной путь — публичный API GigaAM: `load_model(...)` и
+`model.transcribe(wav, word_timestamps=True)` на каждый кусок. Пачки (в 7 раз
+быстрее на GPU) идут через внутренние методы модели и только если они на месте
+(`_batch_api`), иначе — куски по одному.
+
+GigaAM-v4 (`v4_rnnt`, `v4_ctc`) — двуглавые модели: одна модель с головами e2e
+(пунктуация, регистр, цифры) и raw, `transcribe` отдаёт обе. Meet берёт голову
+e2e (`e2e_result`), пачкой декодируется только она.
 
 Веса качаем сами (а не загрузчиком GigaAM): во временный файл, с проверкой
 контрольной суммы и атомарным переименованием — оборванная загрузка не
@@ -33,6 +38,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +47,9 @@ from types import SimpleNamespace
 from meet import memory
 
 MODEL_NAME = "v3_e2e_rnnt"
-MODELS = ("v3_e2e_rnnt", "v3_e2e_ctc")
+# v4 — двуглавые модели (GigaAMDualASR): головы e2e (пунктуация, регистр,
+# цифры) и raw в одной модели; Meet берёт голову e2e (e2e_result).
+MODELS = ("v3_e2e_rnnt", "v3_e2e_ctc", "v4_rnnt", "v4_ctc")
 SAMPLE_RATE = 16000
 
 # GigaAM принимает до 25 с; держим запас, чтобы не упереться в его порог.
@@ -85,10 +93,13 @@ class Chunk:
 
 # Откуда GigaAM (зафиксированный коммит) берёт веса.
 URL = "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM"
-# Файлы моделей: имя, размер, алгоритм и контрольная сумма. Веса — MD5 из
-# самого GigaAM (`_MODEL_HASHES`, он сверяет их и при загрузке модели);
-# токенизаторы GigaAM не проверяет — их SHA-256 записаны здесь по загрузке
-# 02.10.2026.
+# Файлы моделей — явной таблицей на модель: имя, размер, алгоритм и
+# контрольная сумма. Веса — MD5 из самого GigaAM (`_MODEL_HASHES`, он сверяет
+# их и при загрузке модели); токенизаторы GigaAM не проверяет — их SHA-256
+# записаны здесь по загрузке (v3 — 02.10.2026, v4 — 01.12.2026). У v3 e2e токенизатор один
+# (`<имя>_tokenizer.model`), у двуглавой v4 RNNT — по токенизатору на голову
+# (`<имя>_e2e_tokenizer.model`, `<имя>_raw_tokenizer.model`), у v4 CTC
+# словарь лежит в самих весах.
 FILES = {
     "v3_e2e_rnnt": (
         ("v3_e2e_rnnt.ckpt", 448929252, "md5", "2730de7545ac43ad256485a462b0a27a"),
@@ -99,6 +110,16 @@ FILES = {
         ("v3_e2e_ctc.ckpt", 442404646, "md5", "367074d6498f426d960b25f49531cf68"),
         ("v3_e2e_ctc_tokenizer.model", 240941, "sha256",
          "0b9a1960898fbfdf5424ab852ea17445eb3da960fba23e977ff100eb0054fbc8"),
+    ),
+    "v4_rnnt": (
+        ("v4_rnnt.ckpt", 486368170, "md5", "af1027b4fa8b306c7aa1974e4b740fe0"),
+        ("v4_rnnt_e2e_tokenizer.model", 14686, "sha256",
+         "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"),
+        ("v4_rnnt_raw_tokenizer.model", 15374, "sha256",
+         "dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc"),
+    ),
+    "v4_ctc": (
+        ("v4_ctc.ckpt", 472398109, "md5", "7f81bb7c82588bf3f6956e9ca6ce9451"),
     ),
 }
 _PART = ".part"
@@ -147,14 +168,9 @@ def cache_dir() -> Path:
 
 
 def model_files(name: str) -> list[Path]:
-    """Файлы модели в кэше: веса и токенизатор (у e2e-моделей он свой)."""
+    """Файлы модели в кэше — по таблице FILES; незнакомая модель — пусто."""
     root = cache_dir()
-    if name in FILES:
-        return [root / f for f, _, _, _ in FILES[name]]
-    files = [root / f"{name}.ckpt"]
-    if "e2e" in name:
-        files.append(root / f"{name}_tokenizer.model")
-    return files
+    return [root / f for f, _, _, _ in FILES.get(name, ())]
 
 
 def _all_files(name: str) -> list[Path]:
@@ -176,8 +192,12 @@ def _expected_size(path: Path) -> int | None:
 
 def downloaded(name: str) -> bool:
     """Модель скачана целиком: все файлы на месте и нужного размера (дёшево;
-    контрольные суммы сверяются перед загрузкой модели, см. ensure)."""
-    for p in model_files(name):
+    контрольные суммы сверяются перед загрузкой модели, см. ensure).
+    Незнакомая модель не скачана."""
+    files = model_files(name)
+    if not files:
+        return False
+    for p in files:
         try:
             size = p.stat().st_size
         except OSError:
@@ -589,6 +609,22 @@ def speech_regions(audio, sr: int = SAMPLE_RATE, options=None) -> list[tuple[flo
 
 # --- распознавание и разбор --------------------------------------------------
 
+# Голова двуглавой модели, которую берёт Meet: с пунктуацией, регистром и цифрами.
+E2E_HEAD = "e2e"
+
+
+def e2e_result(result):
+    """Ответ `transcribe` модели GigaAM → результат с текстом и словами.
+
+    Двуглавые модели (v4, Multilingual-v2) отдают словарь голов
+    `{"e2e": …, "raw": …}` — берём голову e2e. У v3 ответ один — как есть.
+    Так разбирают ответ и расшифровка, и окна живого режима."""
+    if isinstance(result, Mapping):
+        if E2E_HEAD not in result:
+            raise RuntimeError("GigaAM: в ответе модели нет головы e2e")
+        return result[E2E_HEAD]
+    return result
+
 
 def words_of_chunk(chunk: Chunk, words) -> list:
     """Слова GigaAM куска (время от начала куска) → asr.Word во времени
@@ -754,8 +790,24 @@ BATCH_CHUNKS = 8
 BATCH_SECONDS = 160.0
 
 
+def _dual(model) -> bool:
+    """Двуглавая модель (v4, Multilingual-v2): головы `heads` и декодеры `decodings`."""
+    return hasattr(model, "heads")
+
+
 def _batch_api(model) -> bool:
-    return all(hasattr(model, name) for name in ("forward", "_decode", "_device", "_dtype"))
+    """Пачкой — если у модели есть нужные внутренние методы. У двуглавой
+    `_decode` декодирует обе головы, поэтому пачка идёт через `_decode_head`
+    одной головы e2e; его нет — куски по одному через transcribe."""
+    if not all(hasattr(model, name) for name in ("forward", "_decode", "_device", "_dtype")):
+        return False
+    if not _dual(model):
+        return True
+    try:
+        return (callable(getattr(model, "_decode_head", None))
+                and E2E_HEAD in model.heads and E2E_HEAD in model.decodings)
+    except (AttributeError, TypeError):
+        return False
 
 
 def _batches(lengths: list[int], sr: int) -> list[list[int]]:
@@ -794,7 +846,11 @@ def _run_batch(model, pieces) -> list:
     batch, lens, no_grad = _tensors(model, wav, lengths)
     with no_grad:
         encoded, encoded_len = model.forward(batch, lens)
-        decoded = model._decode(encoded, encoded_len, lens, True)
+        if _dual(model):
+            decoded = model._decode_head(model.heads[E2E_HEAD], model.decodings[E2E_HEAD],
+                                         encoded, encoded_len, lens, True)
+        else:
+            decoded = model._decode(encoded, encoded_len, lens, True)
     return [SimpleNamespace(text=text, words=words) for text, words in decoded]
 
 
@@ -860,7 +916,7 @@ def _transcribe(path: Path, *, model_name: str = MODEL_NAME, device: str = "cpu"
                 wav = Path(td) / f"c{i:05d}.wav"
                 _write_wav(wav, pieces[i], sr)
                 try:
-                    return model.transcribe(str(wav), word_timestamps=True)
+                    return e2e_result(model.transcribe(str(wav), word_timestamps=True))
                 finally:
                     wav.unlink(missing_ok=True)
 

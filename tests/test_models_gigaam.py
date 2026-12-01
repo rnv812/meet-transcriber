@@ -12,6 +12,11 @@ from meet import gigaam_asr, models
 
 
 BLOBS = {"ckpt": b"x" * 100, "tok": b"t"}
+REAL_FILES = gigaam_asr.FILES
+
+
+def _blob(fname: str) -> bytes:
+    return BLOBS["ckpt"] if fname.endswith(".ckpt") else BLOBS["tok"]
 
 
 @pytest.fixture(autouse=True)
@@ -19,12 +24,14 @@ def _small_models_no_network(monkeypatch):
     """Модели по 101 байту и никакой сети: загрузка — только из BLOBS."""
     import hashlib
 
-    files = {}
-    for name in gigaam_asr.MODELS:
-        files[name] = (
-            (f"{name}.ckpt", 100, "md5", hashlib.md5(BLOBS["ckpt"]).hexdigest()),
-            (f"{name}_tokenizer.model", 1, "sha256", hashlib.sha256(BLOBS["tok"]).hexdigest()),
-        )
+    def small(fname, algo):
+        blob = _blob(fname)
+        return (fname, len(blob), algo, hashlib.new(algo, blob).hexdigest())
+
+    # Состав файлов — настоящий (у v4 RNNT два токенизатора, у v4 CTC ни
+    # одного), содержимое — маленькое.
+    files = {name: tuple(small(fname, algo) for fname, _size, algo, _digest in entries)
+             for name, entries in REAL_FILES.items()}
     monkeypatch.setattr(gigaam_asr, "FILES", files)
 
     class Response:
@@ -62,8 +69,8 @@ def data(tmp_path, monkeypatch):
 def _fake_files(name: str) -> None:
     root = gigaam_asr.cache_dir()
     root.mkdir(parents=True, exist_ok=True)
-    (root / f"{name}.ckpt").write_bytes(BLOBS["ckpt"])
-    (root / f"{name}_tokenizer.model").write_bytes(BLOBS["tok"])
+    for fname, *_ in gigaam_asr.FILES[name]:
+        (root / fname).write_bytes(_blob(fname))
 
 
 def _fake_gigaam(monkeypatch, load_model):
@@ -77,12 +84,39 @@ def _item(state, model_id):
     return next(m for m in state["items"] if m["id"] == model_id)
 
 
-def test_catalogue_lists_both_gigaam_models_with_sizes():
+def test_catalogue_lists_gigaam_v3_and_v4_with_sizes():
     gigaam = [m for m in models.CATALOGUE if m.get("backend") == "gigaam"]
-    assert [m["id"] for m in gigaam] == ["gigaam/v3_e2e_rnnt", "gigaam/v3_e2e_ctc"]
+    assert [m["id"] for m in gigaam] == ["gigaam/v3_e2e_rnnt", "gigaam/v3_e2e_ctc",
+                                         "gigaam/v4_rnnt", "gigaam/v4_ctc"]
     assert all(m["kind"] == models.ASR and m["size_gb"] > 0 for m in gigaam)
     assert "быстрее, чуть менее точно" in gigaam[1]["note"]
     assert {models.gigaam_name(m["id"]) for m in gigaam} == set(gigaam_asr.MODELS)
+    sizes = {m["id"]: m["size_gb"] for m in gigaam}
+    assert sizes["gigaam/v4_rnnt"] == 0.49 and sizes["gigaam/v4_ctc"] == 0.47
+
+
+def test_v4_download_total_counts_every_file():
+    """Шкала загрузки — по всем файлам модели (таблица здесь маленькая)."""
+    assert models.download_total("gigaam/v4_rnnt") == 100 + 1 + 1
+    assert models.download_total("gigaam/v4_ctc") == 100
+
+
+def test_v4_rnnt_is_downloaded_only_with_all_three_files(data):
+    root = gigaam_asr.cache_dir()
+    root.mkdir(parents=True)
+    (root / "v4_rnnt.ckpt").write_bytes(BLOBS["ckpt"])
+    (root / "v4_rnnt_e2e_tokenizer.model").write_bytes(BLOBS["tok"])
+    rnnt = _item(models.state(selected_gigaam="v4_rnnt"), "gigaam/v4_rnnt")
+    assert not rnnt["downloaded"] and rnnt["removable"] and rnnt["selected"]
+    (root / "v4_rnnt_raw_tokenizer.model").write_bytes(BLOBS["tok"])
+    assert _item(models.state(), "gigaam/v4_rnnt")["downloaded"]
+    assert models.remove("gigaam/v4_rnnt")["removed"] == 3
+
+
+def test_v4_ctc_is_downloaded_with_one_checkpoint(data):
+    _fake_files("v4_ctc")
+    assert [p.name for p in gigaam_asr.model_files("v4_ctc")] == ["v4_ctc.ckpt"]
+    assert _item(models.state(), "gigaam/v4_ctc")["downloaded"]
 
 
 def test_state_marks_downloaded_selected_and_removable(data):

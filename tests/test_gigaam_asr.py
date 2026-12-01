@@ -14,21 +14,30 @@ from meet.asr import Segment, Word
 
 SR = 16000
 
+# Настоящая таблица файлов — до подмены маленькими «моделями» (фикстура ниже).
+REAL_FILES = g.FILES
+
 # Маленькие «модели» вместо 450 МБ: содержимое, размер и контрольные суммы.
 BLOBS = {
     "v3_e2e_rnnt.ckpt": b"w" * 10, "v3_e2e_rnnt_tokenizer.model": b"t" * 5,
     "v3_e2e_ctc.ckpt": b"c" * 8, "v3_e2e_ctc_tokenizer.model": b"k" * 4,
+    "v4_rnnt.ckpt": b"r" * 12, "v4_rnnt_e2e_tokenizer.model": b"e" * 3,
+    "v4_rnnt_raw_tokenizer.model": b"a" * 2,
+    "v4_ctc.ckpt": b"v" * 9,
 }
 
 
 def small_files():
+    """Тот же состав файлов, что у настоящей таблицы, но с маленьким
+    содержимым из BLOBS (модели, чьих файлов в BLOBS нет, — без подмены)."""
     import hashlib
 
     def entry(name, algo):
         return (name, len(BLOBS[name]), algo, hashlib.new(algo, BLOBS[name]).hexdigest())
 
-    return {m: (entry(f"{m}.ckpt", "md5"), entry(f"{m}_tokenizer.model", "sha256"))
-            for m in ("v3_e2e_rnnt", "v3_e2e_ctc")}
+    return {m: tuple(entry(fname, algo) for fname, _size, algo, _digest in files)
+            for m, files in REAL_FILES.items()
+            if all(fname in BLOBS for fname, *_ in files)}
 
 
 @pytest.fixture(autouse=True)
@@ -278,6 +287,95 @@ def test_model_files_downloaded_size_and_remove(tmp_path, monkeypatch):
     (g.cache_dir() / "v3_e2e_rnnt.ckpt.part").write_bytes(b"p")
     assert g.remove("v3_e2e_rnnt") == 3  # и недокачанный .part
     assert not g.present("v3_e2e_rnnt") and g.size_on_disk("v3_e2e_rnnt") == 0
+
+
+def test_v4_rnnt_files_are_weights_and_two_tokenizers():
+    """У двуглавой v4 RNNT — веса (MD5 из GigaAM) и токенизаторы обеих голов
+    (их GigaAM не проверяет — SHA-256 по скачанному файлу)."""
+    files = REAL_FILES["v4_rnnt"]
+    assert [(f, size, algo) for f, size, algo, _ in files] == [
+        ("v4_rnnt.ckpt", 486368170, "md5"),
+        ("v4_rnnt_e2e_tokenizer.model", 14686, "sha256"),
+        ("v4_rnnt_raw_tokenizer.model", 15374, "sha256"),
+    ]
+    assert files[0][3] == "af1027b4fa8b306c7aa1974e4b740fe0"
+
+
+def test_v4_ctc_is_weights_only():
+    """У v4 CTC словарь — в самих весах: отдельного токенизатора нет."""
+    assert [(f, size, algo, d) for f, size, algo, d in REAL_FILES["v4_ctc"]] == [
+        ("v4_ctc.ckpt", 472398109, "md5", "7f81bb7c82588bf3f6956e9ca6ce9451"),
+    ]
+
+
+def test_v3_files_are_unchanged():
+    assert [f for f, *_ in REAL_FILES["v3_e2e_rnnt"]] == ["v3_e2e_rnnt.ckpt", "v3_e2e_rnnt_tokenizer.model"]
+    assert [f for f, *_ in REAL_FILES["v3_e2e_ctc"]] == ["v3_e2e_ctc.ckpt", "v3_e2e_ctc_tokenizer.model"]
+
+
+def test_v4_models_are_selectable_next_to_v3():
+    assert {"v3_e2e_rnnt", "v3_e2e_ctc", "v4_rnnt", "v4_ctc"} <= set(g.MODELS)
+    assert set(g.MODELS) <= set(REAL_FILES)
+
+
+def test_v4_ctc_is_downloaded_with_one_checkpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEET_DATA_DIR", str(tmp_path))
+    assert not g.downloaded("v4_ctc")
+    put("v4_ctc.ckpt")
+    assert g.downloaded("v4_ctc") and g.size_on_disk("v4_ctc") == len(BLOBS["v4_ctc.ckpt"])
+    assert g.remove("v4_ctc") == 1
+
+
+def test_v4_rnnt_is_downloaded_only_with_both_tokenizers(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEET_DATA_DIR", str(tmp_path))
+    put("v4_rnnt.ckpt")
+    put("v4_rnnt_e2e_tokenizer.model")
+    assert not g.downloaded("v4_rnnt")  # нет токенизатора головы raw
+    put("v4_rnnt_raw_tokenizer.model")
+    assert g.downloaded("v4_rnnt")
+
+
+def test_ensure_v4_rnnt_fetches_all_three_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEET_DATA_DIR", str(tmp_path))
+    calls = []
+    g.ensure("v4_rnnt", opener=opener(calls=calls))
+    assert calls == ["v4_rnnt.ckpt", "v4_rnnt_e2e_tokenizer.model", "v4_rnnt_raw_tokenizer.model"]
+    assert g.downloaded("v4_rnnt")
+
+
+def test_unknown_model_is_never_downloaded(tmp_path, monkeypatch):
+    """Файлы — только по явной таблице: незнакомое имя не «скачано»."""
+    monkeypatch.setenv("MEET_DATA_DIR", str(tmp_path))
+    assert g.model_files("v9_e2e_rnnt") == []
+    assert not g.downloaded("v9_e2e_rnnt")
+
+
+def test_dual_head_answer_gives_the_e2e_head():
+    e2e = types.SimpleNamespace(text="Добрый день.", words=[_w("Добрый", 0.1, 0.4), _w("день.", 0.5, 0.8)])
+    raw = types.SimpleNamespace(text="добрый день", words=[_w("добрый", 0.1, 0.4), _w("день", 0.5, 0.8)])
+    assert g.e2e_result({"e2e": e2e, "raw": raw}) is e2e
+    single = types.SimpleNamespace(text="x", words=[])
+    assert g.e2e_result(single) is single  # у v3 ответ один — как есть
+    with pytest.raises(RuntimeError):
+        g.e2e_result({"raw": raw})
+
+
+class FakeDualModel(FakeModel):
+    """Двуглавая модель (v4) без пакетного API: transcribe отдаёт обе головы."""
+
+    def transcribe(self, wav_file, word_timestamps=False):
+        e2e = super().transcribe(wav_file, word_timestamps)
+        n = len(self.lengths)
+        raw = types.SimpleNamespace(text=f"кусок {n}",
+                                    words=[_w("кусок", 0.1, 0.5), _w(f"{n}", 0.6, 0.9)])
+        return {"e2e": e2e, "raw": raw}
+
+
+def test_dual_model_transcribes_with_the_e2e_head(tmp_path):
+    wav = _write_wav(tmp_path / "a.wav", _speech(50.0, pauses=(18.0, 36.0)))
+    segs = g.transcribe(wav, regions=[(2.0, 50.0)], model=FakeDualModel())
+    assert [s.text for s in segs][:2] == ["Кусок 1.", "Кусок 2."]
+    assert segs[0].start == pytest.approx(2.1)
 
 
 def test_module_import_stays_light():
