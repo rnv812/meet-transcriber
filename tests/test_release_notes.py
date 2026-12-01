@@ -33,3 +33,12 @@ def test_v030_notes_announce_gigaam_on_cpu():
                  "GigaAM недоступна — использован Whisper",
                  "только если для процессора стояла модель по умолчанию"):
         assert part in text
+
+
+def test_v065_notes_offer_gigaam_v4_without_changing_the_model():
+    text = " ".join((NOTES / "v0.6.5.md").read_text(encoding="utf-8").split())
+    for part in ("«Скачать и перейти»",
+                 "До вашего согласия всё работает на v3",
+                 "модель распознавания не меняется без вашего согласия",
+                 "Версии 0.6.4 нет"):
+        assert part in text

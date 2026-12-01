@@ -40,6 +40,31 @@ OpenAI-совместимый сервер; `src/meet/llm/`).
   копия — `python -m meet.storage copy-models [--to]`; окно — «Папка моделей»
   (`ModelsFolder.tsx`). При отдельных моделях общий перенос двигает только
   движок; переносы — по одному.
+- Тихий фон (0.6.5): резидент следит за звонком (`tray._watch_gate`,
+  `watch.Signals.open/close`), только пока включена автозапись или идёт
+  автоматическая запись; иначе ни опроса, ни помощника, ни `watch.log`. На
+  Mac — один долгоживущий помощник `--watch-mic-users` (события CoreAudio:
+  список процессов, `IsRunning` процесса, `DeviceIsRunningSomewhere`;
+  страховка 15 с), без него — разовый `--mic-users` не чаще раза в 10 с и
+  только при запущенной программе из списка. Процессы Meet по ролям —
+  `proc_stats.py`, `GET /diagnostics/processes`, «Диагностика».
+- Старт ассистента (0.6.5): веб и участник сразу; источник звука, модель
+  распознавания, модель голосов, проверка входа (`detect.login_state`, без
+  запроса к модели; нет входа — `loading.agent` ошибка, старт не
+  прерывается) и прогрев агента (`Participant.prewarm`, у Claude Code —
+  `Conversation.warm`) — параллельно; `ready` — когда пишется звук. Поле
+  `loading` (`asr`, `voices`, `agent`) — в виде, файле эндпоинта и
+  `status()` резидента; окно — `app/src/live/types.ts`. «Авто» с несколькими
+  установленными CLI выбирает по входу (`llm.resolve`).
+- GigaAM-v4 (0.6.5): пакет `e9bbf2e`; `v4_rnnt`/`v4_ctc` — двуглавые (головы
+  e2e и raw), Meet берёт e2e (`gigaam_asr.e2e_result`). Умолчание новых —
+  `v4_rnnt`; обновившимся — разовое предложение (`asr.v4_offer`,
+  `GET/POST /asr/v4-offer`, плашка `V4OfferPlaque`), до согласия умолчание —
+  их v3. Живой режим на v4 — поток (`live_asr.GigaamStream`, состояние на
+  дорожку и на догон, частичная строка — SSE `line_partial`, итог — на паузе
+  или через 15 с); Whisper и v3 — окна. Записи не на русском —
+  `asr.foreign_model` (`whisper` | `multilingual_v2_rnnt`, 21 язык, не на
+  Mac). Нарезка длинных записей — Silero (VAD GigaAM замерен, не выиграл).
 - Синхронизация дорожек (0.6.2): обе дорожки считают время от одного начала
   сессии; медленный старт потока (рукопожатие помощника Mac, активация process
   loopback) — тишина до первых данных (хук before-data); доливка — по времени
@@ -70,14 +95,18 @@ OpenAI-совместимый сервер; `src/meet/llm/`).
   список, OpenCode — `opencode models`. Ключи `llm.codex_model` (`-m`,
   `thread/start`), `llm.agy_effort` (`session/set_config_option` опции
   `thought_level`, в `-p` — `--effort`); `llm.codex_effort` — любое имя
-  уровня из CLI. Окно: «Модели и анализ» — карточка одной модели
+  уровня из CLI. Окно: «Нейросеть» — карточка одной нейросети
   (`features/settings/ModelCard.tsx`), `/model` у Codex и agy — тот же список.
 - `app/` — окно приложения: React + TypeScript (Vite, тесты — Vitest).
-- Настройки окна (0.6.2) — 13 разделов (`features/settings/settingsIndex.ts`,
+- Настройки окна (0.6.5) — 14 разделов (`features/settings/settingsIndex.ts`,
   `MENU_GROUPS`): Общее; Звук, Автозапись; Распознавание (с движком), Спикеры,
-  Словарь; Модели и анализ (с анализом встречи), Ассистент; Категории,
-  Экспорт и Jira; Дополнительно, Диагностика, О программе. Ключи
-  `config.json` прежние; прежние id разделов — `LEGACY_SECTION` (раздел#блок).
+  Словарь; Нейросеть (`ai`: какой пользоваться, модель, прокси), После встречи
+  (`after`: анализ, улучшение, название, категория), Ассистент; Категории,
+  Экспорт и Jira; Дополнительно, Диагностика, О программе. В подписях
+  провайдер — «нейросеть», «модель» — модель внутри неё или модель речи
+  (каталог — «Модели речи на компьютере»). Ключи `config.json` прежние;
+  прежние id разделов (`models`…) — `LEGACY_SECTION` (раздел#блок), им же
+  разбираются ссылки агента `meet://settings/…`.
   «изменено» и «Сбросить раздел» — по `GET /settings/defaults` (умолчания
   этого пользователя; `settings.resettable` не трогает согласия, историю,
   `llm.provider`, `ui.theme`, `assist.kb_exclude`, `agent_mode`, пути,
@@ -94,7 +123,7 @@ OpenAI-совместимый сервер; `src/meet/llm/`).
   различия ОС — `meet/plat.py` и `app/src-tauri/src/platform.rs`; звук —
   `meet/mac_audio.py` (sounddevice) и помощник `mac/audiotap/main.swift`
   (ScreenCaptureKit на основном дисплее с пересборкой при смене мониторов,
-  `--mic-users`, `--watch-devices`, `--mic-status`/`--request-mic`/
+  `--mic-users`, `--watch-mic-users`, `--watch-devices`, `--mic-status`/`--request-mic`/
   `--request-screen`, `--check-tap`), протокол — `meet/audiotap.py`; сборка —
   `scripts/build_release_macos.sh`, job `macos` в `release.yml` (пробный
   прогон — workflow_dispatch с `macos_only`; подпись с hardened runtime —
