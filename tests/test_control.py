@@ -81,6 +81,12 @@ class FakeState:
         self.calls.append(("diagnostics", lines))
         return {"watch_log": ["строка"], "record_log": [], "lines": lines}
 
+    def diagnostics_processes(self) -> dict:
+        self.calls.append("diagnostics-processes")
+        return {"items": [{"kind": "resident", "role": "Служба Meet", "count": 1,
+                           "memory": 1024, "cpu": None}],
+                "total": {"count": 1, "memory": 1024, "cpu": None}}
+
     def track_path(self, rid, track):
         return None
 
@@ -569,6 +575,18 @@ def test_diagnostics_passes_lines_param(server):
 
 def test_diagnostics_bad_lines_falls_back_to_default(server):
     assert _get(server, "/diagnostics?lines=abc")["lines"] == 200
+
+
+def test_diagnostics_processes_route(server):
+    """Процессы Meet для «Диагностики» — отдельный маршрут, не хвосты журналов."""
+    reply = _get(server, "/diagnostics/processes")
+    assert reply["items"][0]["role"] == "Служба Meet"
+    assert reply["total"]["memory"] == 1024
+    assert "diagnostics-processes" in server.state_obj.calls
+
+
+def test_diagnostics_processes_needs_token(server):
+    _get(server, "/diagnostics/processes", token=False, expect=401)
 
 
 def test_patch_recording_routes_to_update(server):

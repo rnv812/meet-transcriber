@@ -150,3 +150,31 @@ def test_reset_and_save_keeps_the_file_readable_by_the_previous_version(tmp_path
     after = json.loads(path.read_text(encoding="utf-8"))
     assert {g: set(v) if isinstance(v, dict) else None for g, v in after.items()} == keys_before
     assert after["asr"]["language"] == "ru" and after["asr"]["align"] is True
+
+
+ASR_KEYS = ["asr.gigaam_model", "asr.language", "asr.align", "asr.v4_offer"]
+
+
+def test_reset_keeps_v3_while_the_v4_offer_is_open(tmp_path):
+    """Обновившийся с 0.6.3: v3 не помечается изменённой, «Сбросить раздел» на v4 не переводит."""
+    path = _config(tmp_path, {"version": 2, "asr": {"gigaam_model": "v3_e2e_rnnt", "align": False}})
+    got = settings.defaults_for(ASR_KEYS, path)
+    assert "asr.gigaam_model" not in got["changed"]
+    assert "v4_offer" not in got["defaults"]["asr"]
+    saved = settings.patch(got["defaults"], path)
+    assert (saved.asr.gigaam_model, saved.asr.v4_offer) == ("v3_e2e_rnnt", "pending")
+    assert saved.asr.align is True
+
+
+def test_reset_after_decline_keeps_v3_and_the_answer(tmp_path):
+    path = _config(tmp_path, {"version": 2, "asr": {"gigaam_model": "v3_e2e_ctc", "v4_offer": "declined"}})
+    saved = _reset_and_save(ASR_KEYS, path)
+    assert saved.asr.gigaam_model.startswith("v3_") and saved.asr.v4_offer == "declined"
+
+
+def test_reset_after_accept_and_on_fresh_install_is_v4(tmp_path):
+    path = _config(tmp_path, {"version": 2, "asr": {"gigaam_model": "v4_ctc", "v4_offer": "accepted"}})
+    got = settings.defaults_for(ASR_KEYS, path)
+    assert got["defaults"]["asr"]["gigaam_model"] == "v4_rnnt" and "asr.gigaam_model" in got["changed"]
+    fresh = settings.defaults_for(ASR_KEYS, tmp_path / "нет.json")
+    assert fresh["defaults"]["asr"]["gigaam_model"] == "v4_rnnt" and fresh["changed"] == []

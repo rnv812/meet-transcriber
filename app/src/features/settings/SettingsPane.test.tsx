@@ -33,7 +33,9 @@ const settings = {
   auto_record: { enabled: true, processes: ["zoom.exe"], grace_minutes: 10, min_call_seconds: 60 },
   hooks: { post_record: false, command: [], prompt: "", recurring_window: null },
   recording: { out_dir: null, voices_dir: null, speaker_name: "Вы", auto_transcribe: true },
-  asr: { backend: "faster-whisper", model: "large-v3", cpu_model: "small", device: "auto", language: "ru", align: true, overlap: true },
+  asr: { backend: "faster-whisper", model: "large-v3", cpu_model: "small", device: "auto", language: "ru", align: true, overlap: true,
+    // Обновившийся пользователь: резидент всегда присылает модель GigaAM, у него — v3.
+    gigaam_model: "v3_e2e_rnnt" },
   integrations: { gpu_marker: false, gpu_marker_path: null },
   ui: { notifications: "all", wizard_done: true },
 };

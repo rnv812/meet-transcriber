@@ -1270,3 +1270,115 @@ def test_assist_kb_exclude_junk_fails_closed(capsys):
     old = settings.Assist.from_raw({"activity": "active", "max_hints": 3})
     assert settings.Assist.from_raw({"kb_map": "false"}).kb_map is False
     assert old.kb_map is True and old.kb_exclude == settings.KB_EXCLUDE_DEFAULT
+
+
+# --- GigaAM-v4: умолчание новых установок и разовое предложение обновившимся ---------
+
+CONFIG_063 = {"version": settings.SCHEMA_VERSION, "llm": {"provider": "claude-code"},
+              "asr": {"cpu_backend": "gigaam", "gigaam_model": "v3_e2e_rnnt"}}
+
+
+def test_new_install_gets_gigaam_v4_without_an_offer(tmp_path):
+    f = tmp_path / "config.json"
+    cfg = settings.load(f)
+    assert cfg.asr.gigaam_model == "v4_rnnt" and cfg.asr.v4_offer == ""
+    settings.patch({"asr": {"language": "ru"}}, f)
+    assert settings.load(f).asr.v4_offer == ""
+
+
+def test_new_install_that_picked_v3_is_not_offered_v4(tmp_path):
+    """Сам выбрал v3 после установки 0.6.5 — это не обновление: предложения нет."""
+    f = tmp_path / "config.json"
+    settings.patch({"asr": {"gigaam_model": "v3_e2e_rnnt"}}, f)
+    cfg = settings.load(f).asr
+    assert (cfg.gigaam_model, cfg.v4_offer) == ("v3_e2e_rnnt", "")
+
+
+@pytest.mark.parametrize("model", ["v3_e2e_rnnt", "v3_e2e_ctc"])
+def test_upgraded_user_keeps_v3_and_gets_the_offer(tmp_path, model):
+    f = tmp_path / "config.json"
+    _write(f, {**CONFIG_063, "asr": {"gigaam_model": model}})
+    cfg = settings.load(f).asr
+    assert (cfg.gigaam_model, cfg.v4_offer) == (model, settings.V4_PENDING)
+    settings.patch({"asr": {"language": "ru"}}, f)
+    stored = json.loads(f.read_text(encoding="utf-8"))["asr"]
+    assert stored["gigaam_model"] == model and stored["v4_offer"] == "pending"
+
+
+def test_upgraded_config_without_gigaam_model_stays_on_v3(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, {"version": settings.SCHEMA_VERSION, "asr": {"language": "ru"}})
+    cfg = settings.load(f).asr
+    assert (cfg.gigaam_model, cfg.v4_offer) == ("v3_e2e_rnnt", settings.V4_PENDING)
+
+
+def test_offer_state_is_not_changed_through_patch(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, CONFIG_063)
+    got = settings.patch({"asr": {"v4_offer": "accepted"}}, f)
+    assert got.asr.v4_offer == settings.V4_PENDING and got.asr.gigaam_model == "v3_e2e_rnnt"
+
+
+@pytest.mark.parametrize("offer", ["pending", "declined"])
+def test_choosing_v4_by_hand_answers_the_offer(tmp_path, offer):
+    f = tmp_path / "config.json"
+    _write(f, {**CONFIG_063, "asr": {"gigaam_model": "v3_e2e_rnnt", "v4_offer": offer}})
+    got = settings.patch({"asr": {"gigaam_model": "v4_ctc"}}, f)
+    assert (got.asr.gigaam_model, got.asr.v4_offer) == ("v4_ctc", settings.V4_ACCEPTED)
+
+
+@pytest.mark.parametrize("before,after", [("v3_e2e_rnnt", "v4_rnnt"), ("v3_e2e_ctc", "v4_ctc")])
+def test_switch_to_v4_keeps_the_kind_of_model(tmp_path, before, after):
+    f = tmp_path / "config.json"
+    _write(f, {**CONFIG_063, "asr": {"gigaam_model": before}})
+    assert settings.v4_target(settings.load(f).asr) == after
+    got = settings.switch_to_v4(path=f)
+    assert (got.asr.gigaam_model, got.asr.v4_offer) == (after, settings.V4_ACCEPTED)
+    assert settings.load(f).asr.gigaam_model == after
+
+
+def test_switch_to_a_chosen_v4_model(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, CONFIG_063)
+    got = settings.switch_to_v4("v4_ctc", path=f)
+    assert (got.asr.gigaam_model, got.asr.v4_offer) == ("v4_ctc", settings.V4_ACCEPTED)
+
+
+def test_declined_offer_keeps_v3_and_is_remembered(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, CONFIG_063)
+    got = settings.decline_v4_offer(path=f)
+    assert (got.asr.gigaam_model, got.asr.v4_offer) == ("v3_e2e_rnnt", settings.V4_DECLINED)
+    assert settings.load(f).asr.v4_offer == settings.V4_DECLINED
+
+
+def test_decline_after_accept_changes_nothing(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, {**CONFIG_063, "asr": {"gigaam_model": "v4_rnnt", "v4_offer": "accepted"}})
+    got = settings.decline_v4_offer(path=f)
+    assert (got.asr.gigaam_model, got.asr.v4_offer) == ("v4_rnnt", settings.V4_ACCEPTED)
+
+
+def test_unknown_model_falls_back_to_v3_while_the_offer_is_open(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, {**CONFIG_063, "asr": {"gigaam_model": "v9", "v4_offer": "declined"}})
+    assert settings.load(f).asr.gigaam_model == "v3_e2e_rnnt"
+
+
+# --- модель для записей не на русском (asr.foreign_model) ------------------------------
+
+
+def test_foreign_model_defaults_to_whisper_and_is_not_written(tmp_path):
+    f = tmp_path / "config.json"
+    _write(f, CONFIG_063)
+    assert settings.load(f).asr.foreign_model == "whisper"
+    settings.patch({"asr": {"language": "en"}}, f)
+    assert "foreign_model" not in json.loads(f.read_text(encoding="utf-8"))["asr"]
+
+
+def test_foreign_model_multilingual_round_trips(tmp_path):
+    f = tmp_path / "config.json"
+    got = settings.patch({"asr": {"foreign_model": "multilingual_v2_rnnt"}}, f)
+    assert got.asr.foreign_model == "multilingual_v2_rnnt"
+    assert json.loads(f.read_text(encoding="utf-8"))["asr"]["foreign_model"] == "multilingual_v2_rnnt"
+    assert settings.patch({"asr": {"foreign_model": "чепуха"}}, f).asr.foreign_model == "whisper"

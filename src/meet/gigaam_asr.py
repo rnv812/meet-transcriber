@@ -50,6 +50,14 @@ MODEL_NAME = "v3_e2e_rnnt"
 # v4 — двуглавые модели (GigaAMDualASR): головы e2e (пунктуация, регистр,
 # цифры) и raw в одной модели; Meet берёт голову e2e (e2e_result).
 MODELS = ("v3_e2e_rnnt", "v3_e2e_ctc", "v4_rnnt", "v4_ctc")
+# Multilingual-v2 — модель для записей не на русском (`asr.foreign_model`), не
+# модель GigaAM для русских встреч: в MODELS её нет. Двуглавая, как v4. Язык
+# сама не определяет — его передают в transcribe (`language=`), а решает его
+# прежнее определение языка Meet (asr.choose).
+MULTILINGUAL_MODEL = "multilingual_v2_rnnt"
+# Языки Multilingual-v2 (коды ISO 639-1, как у определения языка Whisper).
+MULTILINGUAL_LANGUAGES = ("ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy",
+                          "ro", "tk", "az", "tg", "de", "it", "nl", "pl", "pt", "tt")
 SAMPLE_RATE = 16000
 
 # GigaAM принимает до 25 с; держим запас, чтобы не упереться в его порог.
@@ -120,6 +128,13 @@ FILES = {
     ),
     "v4_ctc": (
         ("v4_ctc.ckpt", 472398109, "md5", "7f81bb7c82588bf3f6956e9ca6ce9451"),
+    ),
+    MULTILINGUAL_MODEL: (
+        ("multilingual_v2_rnnt.ckpt", 1574887968, "md5", "4c24acddcf2f81d512563067b40ca36d"),
+        ("multilingual_v2_rnnt_e2e_tokenizer.model", 54214, "sha256",
+         "3b049685e51a893350452f31613b47f4bd7640857f53facdf32266de82df3c0a"),
+        ("multilingual_v2_rnnt_raw_tokenizer.model", 26877, "sha256",
+         "c51fe228b747218891e3facdaeda12957065f4238452c377f38f76d3c2d4c423"),
     ),
 }
 _PART = ".part"
@@ -835,7 +850,13 @@ def _tensors(model, wav, lengths):
     return batch, torch.tensor(lengths, device=batch.device), torch.inference_mode()
 
 
-def _run_batch(model, pieces) -> list:
+def _language_kw(language: str | None) -> dict:
+    """Язык записи для модели, которая его принимает (Multilingual-v2); без
+    языка — прежний вызов: у v3 и v4 такого параметра нет."""
+    return {"language": language} if language else {}
+
+
+def _run_batch(model, pieces, language: str | None = None) -> list:
     """Пачка кусков PCM16 → результаты как у transcribe (text, words)."""
     import numpy as np
 
@@ -845,7 +866,7 @@ def _run_batch(model, pieces) -> list:
         wav[row, :len(piece)] = piece.astype(np.float32) / 32768.0
     batch, lens, no_grad = _tensors(model, wav, lengths)
     with no_grad:
-        encoded, encoded_len = model.forward(batch, lens)
+        encoded, encoded_len = model.forward(batch, lens, **_language_kw(language))
         if _dual(model):
             decoded = model._decode_head(model.heads[E2E_HEAD], model.decodings[E2E_HEAD],
                                          encoded, encoded_len, lens, True)
@@ -855,7 +876,7 @@ def _run_batch(model, pieces) -> list:
 
 
 def transcribe(path: Path, *, model_name: str = MODEL_NAME, device: str = "cpu",
-               regions=None, model=None, on_chunk=None) -> list:
+               regions=None, model=None, on_chunk=None, language: str | None = None) -> list:
     """Распознать mono 16 кГц wav (выход to_wav16k) → list[asr.Segment].
 
     На MPS (Apple Silicon) не все операции есть: сбой NotImplementedError или
@@ -863,23 +884,24 @@ def transcribe(path: Path, *, model_name: str = MODEL_NAME, device: str = "cpu",
     текста встречи). Свою модель (`model`) не меняет: устройство у неё чужое.
 
     Разбор и параметры — в `_transcribe`."""
+    kw = dict(model_name=model_name, regions=regions, model=model, on_chunk=on_chunk, language=language)
     if device != "mps" or model is not None:
-        return _transcribe(path, model_name=model_name, device=device, regions=regions,
-                           model=model, on_chunk=on_chunk)
+        return _transcribe(path, device=device, **kw)
     try:
-        return _transcribe(path, model_name=model_name, device=device, regions=regions,
-                           model=model, on_chunk=on_chunk)
+        return _transcribe(path, device=device, **kw)
     except Exception as e:
         if not memory.mps_failed(e, "Распознавание GigaAM"):
             raise
         memory.release(sys.modules.get("torch"))
-    return _transcribe(path, model_name=model_name, device="cpu", regions=regions,
-                       model=model, on_chunk=on_chunk)
+    return _transcribe(path, device="cpu", **kw)
 
 
 def _transcribe(path: Path, *, model_name: str = MODEL_NAME, device: str = "cpu",
-                regions=None, model=None, on_chunk=None) -> list:
+                regions=None, model=None, on_chunk=None, language: str | None = None) -> list:
     """Распознать mono 16 кГц wav (выход to_wav16k) → list[asr.Segment].
+
+    `language` — язык записи для Multilingual-v2 (код из
+    MULTILINGUAL_LANGUAGES); у русских моделей его нет.
 
     `regions` и `model` подменяются в тестах; `on_chunk(done, total)` — ход
     в секундах звука кусков (длинный кусок весит больше короткого): первое
@@ -916,7 +938,8 @@ def _transcribe(path: Path, *, model_name: str = MODEL_NAME, device: str = "cpu"
                 wav = Path(td) / f"c{i:05d}.wav"
                 _write_wav(wav, pieces[i], sr)
                 try:
-                    return e2e_result(model.transcribe(str(wav), word_timestamps=True))
+                    return e2e_result(model.transcribe(str(wav), word_timestamps=True,
+                                                       **_language_kw(language)))
                 finally:
                     wav.unlink(missing_ok=True)
 
@@ -926,7 +949,7 @@ def _transcribe(path: Path, *, model_name: str = MODEL_NAME, device: str = "cpu"
                 ids = [usable[k] for k in group]
                 if len(ids) > 1:
                     try:
-                        for i, result in zip(ids, _run_batch(model, [pieces[i] for i in ids])):
+                        for i, result in zip(ids, _run_batch(model, [pieces[i] for i in ids], language)):
                             results[i] = result
                     except (RuntimeError, MemoryError):
                         # Пачка не влезла (видеопамять) — эти куски по одному.

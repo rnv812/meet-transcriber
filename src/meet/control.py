@@ -30,6 +30,7 @@ IMPORTANT: токен принимается и в query-параметре `?to
     adopt_recording() -> dict            автозапись → ручная (человек взял её)
     keep_recording() -> dict             временная встреча → обычная (сохранится на «Стоп»)
     diagnostics(lines=200) -> dict       хвосты журналов для экрана диагностики
+    diagnostics_processes() -> dict      процессы Meet: роль, число, память, процессор
     settings() -> dict                   текущие настройки как есть
     patch_settings(updates) -> dict      частичное обновление, возвращает новые
     processes() -> dict                  запущенные процессы для выбора клиента
@@ -79,6 +80,8 @@ IMPORTANT: токен принимается и в query-параметре `?to
     models() -> dict                      каталог моделей и что уже скачано
     download_model(body) -> dict          скачать модель задачей
     remove_model(body) -> dict            удалить скачанную модель GigaAM {"id"}
+    v4_offer() -> dict                    предложение GigaAM-v4: состояние, модель, размер, загрузка
+    answer_v4_offer(body) -> dict         ответ {"answer": "accept" | "decline", "model"?}
     make_summary(id, body) -> dict        итоги записи задачей (409 без провайдера);
                                           body {"provider"} — модель для этой задачи
     summary(id) -> dict                   готовые итоги {"markdown", "created_at"}
@@ -813,6 +816,8 @@ _ROUTES = {
     ("GET", "/diagnostics"): lambda h, p: _server_of(h).state.diagnostics(
         lines=_int_param(p, "lines", 200)
     ),
+    # Процессы Meet: роли, память, процессор (окно опрашивает, пока раздел открыт).
+    ("GET", "/diagnostics/processes"): lambda h, p: _server_of(h).state.diagnostics_processes(),
     ("GET", "/settings"): lambda h, p: _server_of(h).state.settings(),
     # Умолчания раздела и отличия от них («изменено», «Сбросить раздел»):
     # ?keys=секция.ключ,… → {"defaults", "changed"}; только чтение.
@@ -890,6 +895,8 @@ _ROUTES = {
         h._body()
     ),
     ("POST", "/models/remove"): lambda h, p: _server_of(h).state.remove_model(h._body()),
+    ("GET", "/asr/v4-offer"): lambda h, p: _server_of(h).state.v4_offer(),
+    ("POST", "/asr/v4-offer"): lambda h, p: _server_of(h).state.answer_v4_offer(h._body()),
     # Где хранить движок и модели: перенос ведёт оболочка, здесь — сведения и
     # ответ на вопрос об остатках в общем кэше Hugging Face.
     ("GET", "/storage"): lambda h, p: _server_of(h).state.storage(),

@@ -35,6 +35,7 @@ READ_IN_SETTINGS = {
 # Ведёт сам движок — через PATCH не задаётся (проверено отдельно).
 ENGINE_OWNED = {
     ("recording", "former_speaker_names"): "прежние имена владельца копит сам при смене имени",
+    ("asr", "v4_offer"): "ответ на предложение GigaAM-v4 меняет только маршрут ответа",
 }
 
 # Значение «не по умолчанию» для перечислений, путей и проверяемых полей (остальные — по типу).
@@ -57,6 +58,7 @@ VALUES = {
     ("asr", "device"): "cpu",
     ("asr", "cpu_backend"): "faster-whisper",
     ("asr", "gigaam_model"): "v3_e2e_ctc",
+    ("asr", "foreign_model"): "multilingual_v2_rnnt",
     ("asr", "replacements"): [{"from": "кафка", "to": "Kafka"}],
     ("llm", "provider"): "codex",
     ("llm", "proxy"): "http://127.0.0.1:8080",

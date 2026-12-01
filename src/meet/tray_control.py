@@ -821,6 +821,11 @@ class TrayControl:
         # Черновое название по теме ассистента (_live_title): по одному за раз.
         self._live_title_lock = threading.Lock()
         self.bus.subscribe(self._on_job_event)
+        # Предложение GigaAM-v4: какую модель v4 включить, когда докачается
+        # (None — не ждём), и почему не удалась последняя загрузка.
+        self._v4_switch: str | None = None
+        self._v4_error: str | None = None
+        self.bus.subscribe(self._on_v4_download)
         # Образец голоса владельца (мастер, настройки «Звук»): запись
         # подпроцессом устройств, разбор — задачей в своём слоте загрузок.
         from meet import owner_voice_control
@@ -3567,6 +3572,82 @@ class TrayControl:
             return {"ok": False, "error": MODEL_DOWNLOADING}
         return models_module.remove(model_id)
 
+    # --- предложение перейти на GigaAM-v4 (settings.Asr.v4_offer) ------------
+
+    def v4_offer(self) -> dict:
+        """Состояние разового предложения GigaAM-v4 — для плашки над списком
+        записей и «Распознавания»: {"state", "model", "size", "downloaded",
+        "job", "error"}. `job` — идущая загрузка модели v4, `error` — почему не
+        удалась последняя загрузка (до следующей попытки)."""
+        from meet import gigaam_asr, models as models_module
+
+        asr = settings.load().asr
+        model = self._v4_switch or settings.v4_target(asr)
+        job = self.downloads.active_for(models_module.GIGAAM_PREFIX + model, (jobs.DOWNLOAD_MODEL,))
+        return {
+            "state": asr.v4_offer,
+            "model": model,
+            "size": sum(size for _name, size, *_ in gigaam_asr.FILES.get(model, ())),
+            "downloaded": gigaam_asr.downloaded(model),
+            "job": job.to_raw() if job is not None else None,
+            "error": self._v4_error,
+        }
+
+    def answer_v4_offer(self, body: dict | None) -> dict:
+        """Ответ на предложение: {"answer": "accept" | "decline", "model"?}.
+
+        «Скачать и перейти» (`accept`; `model` — v4, выбранная в «Распознавании»,
+        иначе того же вида, что нынешняя v3) ставит прежнюю загрузку модели;
+        модель меняется, когда загрузка готова (`_on_v4_download`), уже
+        скачанная — сразу. Готовые записи не перерасшифровываются. «Не сейчас»
+        (`decline`) запоминается. → то же, что `v4_offer`."""
+        from meet import gigaam_asr, models as models_module
+
+        body = body or {}
+        answer, model = body.get("answer"), body.get("model")
+        if answer == "decline":
+            settings.decline_v4_offer()
+            self.tray.log("GigaAM-v4: предложение отклонено, расшифровки идут на прежней модели")
+            return self.v4_offer()
+        if answer != "accept":
+            raise _bad_request("ответ — accept или decline")
+        if model is not None and model not in settings.V4_MODELS:
+            raise _bad_request(f"модель — одна из: {', '.join(settings.V4_MODELS)}")
+        target = settings.v4_target(settings.load().asr, model)
+        self._v4_error = None
+        if gigaam_asr.downloaded(target):
+            settings.switch_to_v4(target)
+            self.tray.log(f"GigaAM-v4: расшифровки идут на {target}")
+            return self.v4_offer()
+        self._v4_switch = target
+        try:
+            job = self.download_model({"id": models_module.GIGAAM_PREFIX + target})
+        except Exception:
+            self._v4_switch = None
+            raise
+        # Задача — как поставлена: короткая загрузка могла уже и кончиться.
+        return {**self.v4_offer(), "job": job}
+
+    def _on_v4_download(self, event) -> None:
+        """Загрузка модели v4 по «Скачать и перейти» кончилась: готова — модель
+        переключается и предложение принято; не удалась — остаётся прежняя
+        модель, предложение ждёт, причина — в `v4_offer().error`."""
+        if event.kind not in (jobs.JOB_DONE, jobs.JOB_FAILED) or self._v4_switch is None:
+            return
+        from meet import models as models_module
+
+        job = event.data.get("job") or {}
+        target = self._v4_switch
+        if job.get("kind") != jobs.DOWNLOAD_MODEL or job.get("folder") != models_module.GIGAAM_PREFIX + target:
+            return
+        self._v4_switch = None
+        if event.kind == jobs.JOB_DONE:
+            settings.switch_to_v4(target)
+            self.tray.log(f"GigaAM-v4: скачана, расшифровки идут на {target}")
+        elif job.get("state") != jobs.CANCELLED:
+            self._v4_error = str(job.get("error") or "загрузка не удалась")
+            self.tray.log("GigaAM-v4: загрузка не удалась, расшифровки идут на прежней модели")
+
     # --- токен Hugging Face ------------------------------------------------
     #
     # Проверка — сетевые запросы, всего до 12 с (models.HF_CHECK_TOTAL_S); идёт
@@ -5032,6 +5113,15 @@ class TrayControl:
             },
             "dev_mode": paths.is_dev(),
         }
+
+    def diagnostics_processes(self) -> dict:
+        """Процессы Meet для «Диагностики»: роли, память, процессор.
+
+        Корни обхода — резидент (этот процесс) и оболочка (pid из
+        `--parent-pid`); процессор — от прошлого запроса окна (meet.proc_stats)."""
+        from meet import proc_stats
+
+        return proc_stats.sample(os.getpid(), getattr(self.tray, "shell_pid", None))
 
     # --- образец голоса владельца (meet.owner_voice_control) ----------------
 

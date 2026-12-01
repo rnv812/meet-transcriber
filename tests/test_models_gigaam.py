@@ -85,7 +85,7 @@ def _item(state, model_id):
 
 
 def test_catalogue_lists_gigaam_v3_and_v4_with_sizes():
-    gigaam = [m for m in models.CATALOGUE if m.get("backend") == "gigaam"]
+    gigaam = [m for m in models.CATALOGUE if m.get("backend") == "gigaam" and m["language"] == "ru"]
     assert [m["id"] for m in gigaam] == ["gigaam/v3_e2e_rnnt", "gigaam/v3_e2e_ctc",
                                          "gigaam/v4_rnnt", "gigaam/v4_ctc"]
     assert all(m["kind"] == models.ASR and m["size_gb"] > 0 for m in gigaam)
@@ -225,6 +225,95 @@ def test_remove_route_over_http(monkeypatch, tmp_path):
             assert json.loads(r.read().decode("utf-8"))["ok"] is True
         listing = state.models()
         assert not _item(listing, "gigaam/v3_e2e_ctc")["downloaded"]
-        assert _item(listing, "gigaam/v3_e2e_rnnt")["selected"]  # дефолт настроек
+        assert _item(listing, "gigaam/v4_rnnt")["selected"]  # дефолт новой установки
     finally:
         srv.stop()
+
+
+# --- Multilingual-v2 -----------------------------------------------------------
+
+
+MULTI_ID = "gigaam/" + gigaam_asr.MULTILINGUAL_MODEL
+
+
+def test_multilingual_is_in_the_catalogue_for_foreign_records_only():
+    entry = next(m for m in models.CATALOGUE if m["id"] == MULTI_ID)
+    assert entry["backend"] == "gigaam" and entry["kind"] == models.ASR
+    assert entry["language"] == "multi" and entry["size_gb"] == 1.47
+    # Не модель для русских встреч: выбрать её как модель GigaAM нельзя.
+    assert gigaam_asr.MULTILINGUAL_MODEL not in gigaam_asr.MODELS
+
+
+def test_multilingual_files_are_listed_explicitly():
+    files = REAL_FILES[gigaam_asr.MULTILINGUAL_MODEL]
+    assert [(f, size, algo) for f, size, algo, _ in files] == [
+        ("multilingual_v2_rnnt.ckpt", 1574887968, "md5"),
+        ("multilingual_v2_rnnt_e2e_tokenizer.model", 54214, "sha256"),
+        ("multilingual_v2_rnnt_raw_tokenizer.model", 26877, "sha256"),
+    ]
+    assert files[0][3] == "4c24acddcf2f81d512563067b40ca36d"
+    assert models.download_total(MULTI_ID) == 100 + 1 + 1
+
+
+def test_multilingual_is_not_offered_on_mac(monkeypatch):
+    from meet import plat
+
+    monkeypatch.setattr(plat, "is_macos", lambda: True)
+    assert MULTI_ID not in {m["id"] for m in models.catalogue()}
+    monkeypatch.setattr(plat, "is_macos", lambda: False)
+    assert MULTI_ID in {m["id"] for m in models.catalogue()}
+
+
+def _wav(path, seconds, sr=16000):
+    import wave
+
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(b"\x10\x00" * int(seconds * sr))
+    return path
+
+
+def test_language_reaches_the_model_chunk_by_chunk(tmp_path):
+    calls = []
+
+    class Multi:
+        def transcribe(self, path, word_timestamps=False, *, language=None):
+            calls.append(language)
+            head = types.SimpleNamespace(text="Hello.", words=[types.SimpleNamespace(text="Hello.", start=0.1, end=0.4)])
+            return {"e2e": head, "raw": head}
+
+    segs = gigaam_asr.transcribe(_wav(tmp_path / "a.wav", 12.0), regions=[(0.0, 10.0)], model=Multi(),
+                                 language="en")
+    assert calls == ["en"] and segs[0].text == "Hello."
+
+
+def test_language_reaches_the_model_in_batches(tmp_path, monkeypatch):
+    import contextlib
+
+    import numpy as np
+
+    monkeypatch.setattr(gigaam_asr, "_tensors",
+                        lambda model, wav, lengths: (wav, np.array(lengths), contextlib.nullcontext()))
+    seen = []
+
+    class MultiBatch:
+        _device = "cpu"
+        _dtype = None
+        heads = {"e2e": "голова e2e", "raw": "голова raw"}
+        decodings = {"e2e": "декодер e2e", "raw": "декодер raw"}
+
+        def forward(self, wav, lengths, language=None):
+            seen.append(language)
+            return wav, lengths
+
+        def _decode(self, *a, **kw):
+            raise AssertionError("пачка — только голова e2e")
+
+        def _decode_head(self, head, decoding, encoded, encoded_len, wav_lens, word_timestamps):
+            return [("x", [types.SimpleNamespace(text="x", start=0.1, end=0.2)]) for _ in wav_lens]
+
+    regions = [(i * 25.0, i * 25.0 + 5.0) for i in range(3)]
+    gigaam_asr.transcribe(_wav(tmp_path / "a.wav", 80.0), regions=regions, model=MultiBatch(), language="kk")
+    assert seen == ["kk"]

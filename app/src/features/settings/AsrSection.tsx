@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { type Endpoint, type EngineState, type ModelsState, GIGAAM_PREFIX, getEngine, getModels } from "../../lib/api";
 import { Button } from "../../ui/Button";
-import { AsrChoice, backendOf } from "./AsrChoice";
+import { AsrChoice, DEFAULT_GIGAAM, MULTILINGUAL, backendOf } from "./AsrChoice";
 import { asrFit, asrNow } from "./asrFit";
 import { TextRow } from "./fields";
 import { MacAccel, MacModel } from "./MacAsr";
@@ -42,7 +42,8 @@ export function modelUsage(draft: Raw, mac = false): Record<string, string[]> {
   }
   for (const [device, title, key] of [["cuda", "видеокарта", "model"], ["cpu", "процессор", "cpu_model"]] as const) {
     if (backendOf(asr, device) === "gigaam") {
-      add(GIGAAM_PREFIX + String(asr.gigaam_model ?? "v3_e2e_rnnt"), title);
+      add(GIGAAM_PREFIX + String(asr.gigaam_model ?? DEFAULT_GIGAAM), title);
+      if (asr.foreign_model === MULTILINGUAL) add(GIGAAM_PREFIX + MULTILINGUAL, `${title} — записи не на русском`);
       add(asr[key], `${title} — записи не на русском`);
     } else {
       add(asr[key], title);
@@ -94,7 +95,7 @@ export function AsrSection({ draft, saved, set, endpoint, onOpenEngine, children
           onApply={() => { for (const [k, x] of Object.entries(fit?.values ?? {})) set("asr", k, x); }} />
         {mac ? <MacAccel engine={engine} onEngineChanged={() => void loadEngine()} /> : (
           <AsrChoice draft={draft} saved={saved} set={set} engine={engine} engineTried={engineTried} models={models}
-            help={<AsrModelTip />} onOpenEngine={onOpenEngine} />
+            help={<AsrModelTip />} onOpenEngine={onOpenEngine} endpoint={endpoint} onModelsChanged={loadModels} />
         )}
       </SettingsCard>
       <SettingsCard title={mac ? "Модель и язык" : "Язык"}>

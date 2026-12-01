@@ -674,7 +674,10 @@ class Choice:
 
     Движки: "faster-whisper", "gigaam", "mlx-whisper" (Mac 14+, модель с
     чекпоинтом MLX, устройство "mps" — видеоядра Apple, `meet.mlx_asr`;
-    `model` — чекпоинт MLX)."""
+    `model` — чекпоинт MLX).
+
+    `language` — язык записи для GigaAM Multilingual-v2 (запись не на
+    русском); у русских моделей GigaAM — None."""
 
     backend: str = "faster-whisper"
     device: str = "cpu"
@@ -683,6 +686,7 @@ class Choice:
     # Движок умеет видеокарту, а распознаёт процессор — почему (`cpu_reason`).
     cpu_reason: str | None = None
     model: str | None = None
+    language: str | None = None
 
 
 # Запасной Whisper на процессоре — от лёгкого к тяжёлому; large-v3 (кроме
@@ -868,6 +872,23 @@ def _choose_mac(cfg) -> Choice:
     return Choice("gigaam", "cpu", cfg.gigaam_model)
 
 
+def _multilingual(cfg, language: str) -> bool:
+    """Запись не на русском распознаёт GigaAM Multilingual-v2: она выбрана для
+    таких записей (`asr.foreign_model`), язык — из её списка, пакет GigaAM в
+    движке и модель скачана. Иначе — Whisper, как раньше."""
+    from meet import gigaam_asr
+
+    if getattr(cfg, "foreign_model", None) != gigaam_asr.MULTILINGUAL_MODEL:
+        return False
+    if language not in gigaam_asr.MULTILINGUAL_LANGUAGES:
+        print(f"язык записи {language} Multilingual-v2 не знает — распознаёт Whisper")
+        return False
+    if not gigaam_asr.installed() or not gigaam_asr.downloaded(gigaam_asr.MULTILINGUAL_MODEL):
+        print("Multilingual-v2 не скачана — распознаёт Whisper")
+        return False
+    return True
+
+
 def choose(path: Path | None = None, *, detect=None) -> Choice:
     """Движок для встречи — один на обе дорожки.
 
@@ -875,6 +896,8 @@ def choose(path: Path | None = None, *, detect=None) -> Choice:
     не меньше DETECT_MIN_PROBABILITY — определил другой по образцу речи) —
     распознаёт Whisper, с пометкой NOT_RUSSIAN. Неуверенный ответ детектора —
     русский. Пакета GigaAM нет в движке (старая установка) — тоже Whisper.
+    Исключение — GigaAM Multilingual-v2, выбранная для записей не на русском
+    и скачанная: язык из её списка распознаёт она, с этим языком.
 
     Mac — свои правила (`_choose_mac`): выбранная модель на все встречи,
     Whisper с чекпоинтом MLX — MLX на видеоядрах."""
@@ -900,6 +923,10 @@ def choose(path: Path | None = None, *, detect=None) -> Choice:
             else:
                 print(f"детектор не уверен ({found[0]}, {found[1]:.2f}) — распознаёт GigaAM")
     if language != "ru":
+        if _multilingual(cfg, language):
+            print(f"язык записи — {language}: распознаёт GigaAM Multilingual-v2")
+            return Choice("gigaam", device, gigaam_asr.MULTILINGUAL_MODEL, cpu_reason=reason,
+                          language=language)
         print(f"GigaAM распознаёт только русский, а язык записи — {language}: "
               "распознаёт Whisper")
         return Choice("faster-whisper", device, note=NOT_RUSSIAN, cpu_reason=reason)
@@ -950,6 +977,8 @@ def transcribe_wav(
         extra = {"on_chunk": lambda done, total: on_progress(done / total if total else 1.0)} if on_progress else {}
         # На Mac GigaAM — на видеоядрах (MPS); сбой там gigaam_asr повторяет на процессоре.
         device = "mps" if choice.device == "cpu" and torch_device() == "mps" else choice.device
+        if choice.language:
+            extra["language"] = choice.language  # Multilingual-v2: язык записи
         return gigaam_asr.transcribe(
             path, model_name=choice.gigaam_model or gigaam_asr.MODEL_NAME, device=device, **extra)
     _add_nvidia_dll_dirs()

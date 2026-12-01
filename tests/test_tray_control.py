@@ -5,6 +5,7 @@
 не нужны — TrayApp собирается без них.
 """
 
+import os
 import sys
 import json
 import time
@@ -230,6 +231,34 @@ def test_diagnostics_returns_watch_log_tail(control_state, app):
 def test_diagnostics_survives_missing_logs(control_state):
     diag = control_state.diagnostics()
     assert diag["record_log"] == []  # записи нет — и файла тоже
+
+
+def test_diagnostics_processes_shows_the_resident(control_state):
+    """Резидент — этот процесс; оболочки нет (запуск без неё) — строки «Окно» нет."""
+    reply = control_state.diagnostics_processes()
+    roles = [item["role"] for item in reply["items"]]
+    assert "Служба Meet" in roles and "Окно" not in roles
+    assert reply["total"]["memory"] > 0
+
+
+def test_diagnostics_processes_walks_from_the_shell(control_state, app, monkeypatch):
+    """pid оболочки из --parent-pid — второй корень обхода."""
+    from meet import proc_stats
+
+    seen = []
+    monkeypatch.setattr(proc_stats, "sample",
+                        lambda resident, shell_pid=None: seen.append((resident, shell_pid))
+                        or {"items": [], "total": {"count": 0, "memory": 0, "cpu": None}})
+    app.shell_pid = 4242
+    control_state.diagnostics_processes()
+    assert seen == [(os.getpid(), 4242)]
+
+
+def test_run_headless_keeps_the_shell_pid(app, monkeypatch):
+    monkeypatch.setattr(tray, "_resident_alive", lambda: True)  # сразу выходит
+    assert app.shell_pid is None
+    app.run_headless(parent_pid=4242)
+    assert app.shell_pid == 4242
 
 
 def test_tray_log_lines_reach_the_bus(app):
@@ -2956,3 +2985,143 @@ def test_manual_recording_and_windows_do_not_check_permissions(
     _auto_recording(app)
     app.bus.emit(events.RECORD_STARTED, tracks=[])
     assert control_state.snapshot()["permissions_missing"] is None
+
+
+# --- предложение GigaAM-v4 обновившимся -----------------------------------------------
+
+CONFIG_063 = {"version": settings.SCHEMA_VERSION, "llm": {"provider": "claude-code"},
+              "asr": {"cpu_backend": "gigaam", "gigaam_model": "v3_e2e_rnnt"}}
+
+
+def _failing_downloads(app, release):
+    def spawn(job, on_line):
+        release.wait(timeout=5)
+        on_line("GigaAM: не удалось скачать v4_rnnt.ckpt (нет связи)")
+        return 1
+
+    return jobs.KeyedQueues(app.bus, spawn=spawn)
+
+
+@pytest.fixture
+def upgraded(app, tmp_path, monkeypatch):
+    from meet import gigaam_asr
+
+    _write_config(tmp_path, CONFIG_063)
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: False)
+    return app
+
+
+def test_v4_offer_state_for_an_upgraded_user(upgraded):
+    from meet import gigaam_asr
+
+    state = tray_control.TrayControl(upgraded)
+    got = state.v4_offer()
+    assert got["state"] == "pending" and got["model"] == "v4_rnnt" and got["job"] is None
+    assert got["size"] == sum(size for _f, size, *_ in gigaam_asr.FILES["v4_rnnt"])
+    assert got["error"] is None
+
+
+def test_v4_offer_accept_downloads_then_switches(upgraded):
+    import threading
+
+    release = threading.Event()
+    state = tray_control.TrayControl(upgraded, downloads=_downloads(upgraded, release))
+    try:
+        got = state.answer_v4_offer({"answer": "accept"})
+        job = got["job"]
+        assert job["kind"] == jobs.DOWNLOAD_MODEL and job["folder"] == "gigaam/v4_rnnt"
+        # Пока качается — работает v3.
+        assert settings.load().asr.gigaam_model == "v3_e2e_rnnt"
+        assert state.v4_offer()["job"]["id"] == job["id"]
+        release.set()
+        _wait_for(lambda: settings.load().asr.v4_offer == "accepted")
+        assert settings.load().asr.gigaam_model == "v4_rnnt"
+        assert state.v4_offer()["state"] == "accepted"
+        # Готовые записи перерасшифровывать никто не ставит.
+        assert state.queue.listing() == []
+    finally:
+        release.set()
+        state.downloads.stop()
+
+
+def test_v4_offer_from_ctc_switches_to_v4_ctc(upgraded, tmp_path):
+    import threading
+
+    _write_config(tmp_path, {**CONFIG_063, "asr": {"gigaam_model": "v3_e2e_ctc"}})
+    release = threading.Event()
+    release.set()
+    state = tray_control.TrayControl(upgraded, downloads=_downloads(upgraded, release))
+    try:
+        assert state.v4_offer()["model"] == "v4_ctc"
+        assert state.answer_v4_offer({"answer": "accept"})["job"]["folder"] == "gigaam/v4_ctc"
+        _wait_for(lambda: settings.load().asr.gigaam_model == "v4_ctc")
+        assert settings.load().asr.v4_offer == "accepted"
+    finally:
+        state.downloads.stop()
+
+
+def test_v4_offer_download_failure_keeps_v3_and_tells_why(upgraded):
+    import threading
+
+    release = threading.Event()
+    release.set()
+    state = tray_control.TrayControl(upgraded, downloads=_failing_downloads(upgraded, release))
+    try:
+        state.answer_v4_offer({"answer": "accept"})
+        _wait_for(lambda: state.v4_offer()["error"] is not None)
+        got = state.v4_offer()
+        assert got["state"] == "pending" and "нет связи" in got["error"]
+        assert settings.load().asr.gigaam_model == "v3_e2e_rnnt"
+    finally:
+        state.downloads.stop()
+
+
+def test_v4_offer_decline_is_remembered(upgraded):
+    state = tray_control.TrayControl(upgraded)
+    got = state.answer_v4_offer({"answer": "decline"})
+    assert got["state"] == "declined" and got["job"] is None
+    cfg = settings.load().asr
+    assert (cfg.gigaam_model, cfg.v4_offer) == ("v3_e2e_rnnt", "declined")
+    assert state.downloads.listing() == []
+
+
+def test_v4_chosen_in_settings_after_decline_goes_the_same_way(upgraded, tmp_path):
+    import threading
+
+    _write_config(tmp_path, {**CONFIG_063, "asr": {"gigaam_model": "v3_e2e_rnnt", "v4_offer": "declined"}})
+    release = threading.Event()
+    release.set()
+    state = tray_control.TrayControl(upgraded, downloads=_downloads(upgraded, release))
+    try:
+        assert state.answer_v4_offer({"answer": "accept", "model": "v4_ctc"})["job"]["folder"] == "gigaam/v4_ctc"
+        _wait_for(lambda: settings.load().asr.v4_offer == "accepted")
+        assert settings.load().asr.gigaam_model == "v4_ctc"
+    finally:
+        state.downloads.stop()
+
+
+def test_v4_already_downloaded_switches_at_once(upgraded, monkeypatch):
+    from meet import gigaam_asr
+
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: name == "v4_rnnt")
+    state = tray_control.TrayControl(upgraded)
+    got = state.answer_v4_offer({"answer": "accept"})
+    assert got["state"] == "accepted" and got["job"] is None
+    assert settings.load().asr.gigaam_model == "v4_rnnt"
+    assert state.downloads.listing() == []
+
+
+@pytest.mark.parametrize("body", [{}, {"answer": "может быть"}, {"answer": "accept", "model": "v3_e2e_ctc"}])
+def test_v4_offer_bad_answer_is_refused(upgraded, body):
+    from meet.control import BadRequest
+
+    state = tray_control.TrayControl(upgraded)
+    with pytest.raises(BadRequest):
+        state.answer_v4_offer(body)
+
+
+def test_v4_offer_routes_are_wired():
+    from meet import control
+
+    assert ("GET", "/asr/v4-offer") in control._ROUTES
+    assert ("POST", "/asr/v4-offer") in control._ROUTES

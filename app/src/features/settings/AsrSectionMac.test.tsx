@@ -66,7 +66,8 @@ const engine = (m: api.MacEngine): api.EngineState => ({
 let saved: Raw[] = [];
 
 function Harness({ asr }: { asr: Record<string, unknown> }) {
-  const start: Raw = { asr: { language: "ru", align: true, ...asr }, recording: { auto_transcribe: true } };
+  // Модель GigaAM — как у обновившегося (v3): резидент присылает её всегда.
+  const start: Raw = { asr: { language: "ru", align: true, gigaam_model: "v3_e2e_rnnt", ...asr }, recording: { auto_transcribe: true } };
   const [draft, setDraft] = useState<Raw>(start);
   saved.push(draft);
   return (

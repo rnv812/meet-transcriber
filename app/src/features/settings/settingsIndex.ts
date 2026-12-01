@@ -137,6 +137,8 @@ const WINDOWS_ASR: SettingsEntry[] = [
   { section: "asr", label: "Модель Whisper", keys: ["asr.model", "asr.cpu_model"], keywords: ["whisper", "large", "small"] },
   { section: "asr", label: "Модель Whisper для записей не на русском", keys: ["asr.model", "asr.cpu_model"], keywords: ["whisper", "английский", "язык"] },
   { section: "asr", label: "Модель GigaAM", keys: ["asr.gigaam_model"], keywords: ["gigaam", "русский"] },
+  { section: "asr", label: "Записи не на русском", keys: ["asr.foreign_model"], hint: "Whisper или GigaAM Multilingual-v2",
+    keywords: ["multilingual", "английский", "язык", "gigaam", "казахский", "немецкий"] },
 ];
 
 /**
@@ -307,6 +309,9 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "diagnostics", label: "Файл настроек", keywords: ["config.json"] },
   { section: "diagnostics", label: "Журнал автозаписи", keywords: ["лог", "журнал"] },
   { section: "diagnostics", label: "Режим", hint: "Установленное приложение или запуск из репозитория" },
+  { section: "diagnostics", label: "Процессы Meet", hint: "Память и нагрузка на процессор",
+    keywords: ["память", "процессор", "нагрузка", "батарея", "расход", "озу", "cpu", "ram",
+      "окно", "служба", "ассистент", "задачи", "нейросеть", "сервер инструментов", "встроенный браузер"] },
   { section: "about", label: "Версия" },
   { section: "about", label: "Обновления", hint: "Проверить обновления", keywords: ["обновить", "github"] },
   { section: "about", label: "Другие версии", hint: "Установить другую версию",

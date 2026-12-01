@@ -34,8 +34,9 @@ from meet import paths
 from meet.asr import CPU_MODEL_NAME as DEFAULT_CPU_WHISPER_MODEL
 from meet.asr import DEVICES as ASR_DEVICES
 from meet.asr import MODEL_NAME as DEFAULT_WHISPER_MODEL
-from meet.gigaam_asr import MODEL_NAME as DEFAULT_GIGAAM_MODEL
+from meet.gigaam_asr import MODEL_NAME as LEGACY_GIGAAM_MODEL
 from meet.gigaam_asr import MODELS as GIGAAM_MODELS
+from meet.gigaam_asr import MULTILINGUAL_MODEL
 from meet.llm.base import DEFAULT_CLAUDE_MODEL
 
 # Порог узнавания голоса по умолчанию — тот же, что meet.voices.THRESHOLD
@@ -247,6 +248,23 @@ def profile_key(value) -> str | None:
 # русский и модель GigaAM скачана (иначе Whisper); `whisper` — всегда Whisper.
 LIVE_ASR = ("auto", "whisper")
 MAX_HINTS_RANGE = (3, 12)
+
+# GigaAM по умолчанию: новой установке — v4; обновившийся до ответа на разовое
+# предложение остаётся на v3 (LEGACY_GIGAAM_MODEL, умолчание до 0.6.5).
+DEFAULT_GIGAAM_MODEL = "v4_rnnt"
+# Предложение перейти на GigaAM-v4 (Asr.v4_offer): ждёт ответа, принято (модель
+# переключена), отклонено; пусто — предлагать нечего (новая установка).
+V4_PENDING = "pending"
+V4_ACCEPTED = "accepted"
+V4_DECLINED = "declined"
+V4_OFFERS = (V4_PENDING, V4_ACCEPTED, V4_DECLINED)
+# v3 → v4 того же вида (RNNT или CTC).
+V4_OF_V3 = {"v3_e2e_rnnt": "v4_rnnt", "v3_e2e_ctc": "v4_ctc"}
+V4_MODELS = tuple(V4_OF_V3.values())
+# Модель для записей не на русском (`asr.foreign_model`): Whisper или GigaAM
+# Multilingual-v2 (когда выбрана, скачана и язык из её списка).
+FOREIGN_WHISPER = "whisper"
+FOREIGN_MODELS = (FOREIGN_WHISPER, MULTILINGUAL_MODEL)
 
 # Анализ встречи (meet.analysis): что размечать. Выключенное не запрашивается у
 # модели (промпт короче) и не показывается в окне.
@@ -780,6 +798,19 @@ class Asr:
     и точнее на русском). Модели: `model`/`cpu_model` —
     Whisper, `gigaam_model` — GigaAM. `align_after_gigaam` — уточнять время слов
     wav2vec2 и после GigaAM (свои пословные таймкоды у него есть).
+
+    `v4_offer` — разовое предложение перейти на GigaAM-v4. Новой установке v4
+    по умолчанию и предлагать нечего (""). Обновившийся с 0.6.3 и старше (в
+    его `asr` нет ключа `v4_offer`) остаётся на своей модели v3 —
+    "pending", пока не ответит; "accepted" — модель переключена, "declined" —
+    отказался. Пока "pending" или "declined", умолчание `gigaam_model` — v3:
+    «Сбросить раздел» на v4 не переводит. Выбор v4 вручную — тоже согласие.
+    Через PATCH состояние не меняется: только ответом на предложение
+    (`switch_to_v4`, `decline_v4_offer`).
+
+    `foreign_model` — чем распознавать записи не на русском, когда движок —
+    GigaAM: "whisper" (по умолчанию, в файл не пишется) или GigaAM
+    Multilingual-v2 — для её 21 языка, если она скачана (asr.choose).
     """
 
     backend: str = WHISPER
@@ -814,11 +845,23 @@ class Asr:
     # meet.live.HOLD_MAX_S), и копии не показываются. Пока выключено: на
     # живом звуке не проверено (калибровка T0 — по расшифровке).
     live_mic_dedupe: bool = False
+    v4_offer: str = ""
+    foreign_model: str = FOREIGN_WHISPER
 
     @classmethod
-    def from_raw(cls, raw: dict) -> "Asr":
+    def from_raw(cls, raw: dict, *, upgraded: bool = False) -> "Asr":
+        """`upgraded` — конфиг обновившегося пользователя (не новая установка):
+        без ключа `v4_offer` он на v3 и получает предложение (см. `v4_offer`)."""
         from meet.replacements import clean_rules
 
+        offer = as_choice(raw.get("v4_offer"), V4_OFFERS, "")
+        if upgraded and "v4_offer" not in raw:
+            offer = V4_PENDING
+        gigaam_model = as_choice(raw.get("gigaam_model"), GIGAAM_MODELS,
+                                 LEGACY_GIGAAM_MODEL if offer in (V4_PENDING, V4_DECLINED)
+                                 else DEFAULT_GIGAAM_MODEL)
+        if offer in (V4_PENDING, V4_DECLINED) and gigaam_model in V4_MODELS:
+            offer = V4_ACCEPTED  # v4 выбрана вручную — это и есть ответ
         model = raw.get("model")
         cpu_model = str(raw.get("cpu_model") or "").strip() or DEFAULT_CPU_WHISPER_MODEL
         return cls(
@@ -831,14 +874,25 @@ class Asr:
             device=as_choice(raw.get("device"), ASR_DEVICES, "auto"),
             cpu_model=cpu_model,
             cpu_backend=_asr_backend(raw.get("cpu_backend"), _legacy_cpu_backend(cpu_model)),
-            gigaam_model=as_choice(raw.get("gigaam_model"), GIGAAM_MODELS, DEFAULT_GIGAAM_MODEL),
+            gigaam_model=gigaam_model,
             align_after_gigaam=as_flag(raw.get("align_after_gigaam"), False),
             voice_threshold=as_ratio(raw.get("voice_threshold"), VOICE_THRESHOLD, *VOICE_THRESHOLD_RANGE),
             replacements=tuple(clean_rules(raw.get("replacements"))),
             mic_speakers=as_flag(raw.get("mic_speakers"), True),
             mic_dedupe=as_flag(raw.get("mic_dedupe"), True),
             live_mic_dedupe=as_flag(raw.get("live_mic_dedupe"), False),
+            v4_offer=offer,
+            foreign_model=as_choice(raw.get("foreign_model"), FOREIGN_MODELS, FOREIGN_WHISPER),
         )
+
+    def patched(self, update: dict) -> "Asr":
+        """Частичное обновление из окна (patch): `v4_offer` окно не меняет —
+        только ответ на предложение (`switch_to_v4`, `decline_v4_offer`) и
+        выбор v4 вручную."""
+        merged = self.to_raw()
+        merged.update(update)
+        merged["v4_offer"] = self.v4_offer
+        return type(self).from_raw(merged)
 
     def backend_for(self, device: str) -> str:
         """Движок распознавания для устройства ("cuda" или "cpu")."""
@@ -862,6 +916,10 @@ class Asr:
             "mic_speakers": self.mic_speakers,
             "mic_dedupe": self.mic_dedupe,
             "live_mic_dedupe": self.live_mic_dedupe,
+            # Пишется всегда, и пустым: ключ в файле отличает конфиг 0.6.5+ от
+            # обновившегося (у того ключа нет — он получает предложение v4).
+            "v4_offer": self.v4_offer,
+            "foreign_model": self.foreign_model,
         }
 
 
@@ -1920,7 +1978,7 @@ class Settings:
             auto_record=AutoRecord.from_raw(_section(raw, "auto_record")),
             hooks=hooks,
             recording=recording,
-            asr=Asr.from_raw(_section(raw, "asr")),
+            asr=Asr.from_raw(_section(raw, "asr"), upgraded=not is_new),
             llm=Llm.from_raw(
                 _section(raw, "llm"),
                 default_provider="auto" if is_new else LEGACY_LLM_PROVIDER,
@@ -2108,6 +2166,7 @@ def save(settings: Settings, path: Path | None = None) -> None:
         _keep_default_terms_unset(merged, before)
         _keep_default_recording_unset(merged, before)
         _keep_default_agy_model_unset(merged, before)
+        _keep_default_foreign_model_unset(merged, before)
         # Integrations.to_raw токена не содержит: запасная копия токена
         # (диспетчер недоступен) приходит из файла выше и так и сохраняется.
         # post_record_hook больше не читается (его место — hooks.post_record), но
@@ -2173,6 +2232,16 @@ def _keep_default_agy_model_unset(merged: dict, before: dict) -> None:
     for key in _UNSET_LLM_EMPTY:
         if section.get(key) == "" and key not in had:
             section.pop(key, None)
+
+
+def _keep_default_foreign_model_unset(merged: dict, before: dict) -> None:
+    """`asr.foreign_model` по умолчанию ("whisper") в файл не пишется, пока
+    его там нет: у того, кто Multilingual-v2 не выбирал, нового ключа нет."""
+    section = merged.get("asr")
+    had = before.get("asr") if isinstance(before.get("asr"), dict) else {}
+    if isinstance(section, dict) and section.get("foreign_model") == FOREIGN_WHISPER \
+            and "foreign_model" not in had:
+        section.pop("foreign_model", None)
 
 
 def _keep_default_terms_unset(merged: dict, before: dict) -> None:
@@ -2377,6 +2446,9 @@ def _patch(updates: dict, path: Path | None) -> Settings:
         if name == "analysis":
             changed[name] = current.analysis.patched(section_update)
             continue
+        if name == "asr":
+            changed[name] = current.asr.patched(section_update)
+            continue
         merged = getattr(current, name).to_raw()
         merged.update(section_update)
         if name == "llm":
@@ -2390,6 +2462,37 @@ def _patch(updates: dict, path: Path | None) -> Settings:
     updated = replace(current, **changed) if changed else current
     save(updated, path)
     return updated
+
+
+def v4_target(asr: "Asr", model: str | None = None) -> str:
+    """Модель v4, на которую переходит «Скачать и перейти»: выбранная (`model`)
+    или того же вида, что нынешняя v3 (CTC → v4 CTC, иначе v4 RNNT)."""
+    if model in V4_MODELS:
+        return model
+    return V4_OF_V3.get(asr.gigaam_model, DEFAULT_GIGAAM_MODEL)
+
+
+def switch_to_v4(model: str | None = None, path: Path | None = None) -> "Settings":
+    """Ответ «Скачать и перейти» после загрузки: модель GigaAM — v4
+    (`v4_target`), предложение — "accepted". Готовые записи не трогает."""
+    with _FILE_LOCK:
+        current = load(path)
+        asr = replace(current.asr, gigaam_model=v4_target(current.asr, model), v4_offer=V4_ACCEPTED)
+        updated = replace(current, asr=asr)
+        save(updated, path)
+        return updated
+
+
+def decline_v4_offer(path: Path | None = None) -> "Settings":
+    """«Не сейчас»: модель прежняя, предложение больше не показывается. Уже
+    принятое не отменяет."""
+    with _FILE_LOCK:
+        current = load(path)
+        if current.asr.v4_offer == V4_ACCEPTED:
+            return current
+        updated = replace(current, asr=replace(current.asr, v4_offer=V4_DECLINED))
+        save(updated, path)
+        return updated
 
 
 # Сколько прежних имён владельца помнить.
@@ -2435,7 +2538,7 @@ def _route_hf_token(updates: dict, path: Path | None) -> dict:
 # не даёт агенту больше прав), параметры запуска агента (в переменных
 # окружения бывают ключи API) и токен. Пути и категории — ниже, по виду поля.
 RESET_PROTECTED = frozenset({
-    "analysis.consent", "analysis.auto",
+    "analysis.consent", "analysis.auto", "asr.v4_offer",
     "ui.terms_accepted", "ui.wizard_done", "ui.theme",
     "llm.provider",
     "assist.kb_exclude", "assist.agent_mode", "assist.agent_mode_noticed", "assist.agent_freedom",

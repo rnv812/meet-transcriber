@@ -500,11 +500,32 @@ export const downloadModel = (ep: Endpoint, id: string) =>
 /** Удалить скачанную модель GigaAM. */
 export const removeModel = (ep: Endpoint, id: string) =>
   json<{ ok: boolean; error?: string }>(ep, "/models/remove", body("POST", { id }));
+/**
+ * Разовое предложение перейти на GigaAM-v4 (`asr.v4_offer`): "" — предлагать нечего (новая установка),
+ * "pending" — ждёт ответа, "accepted" — модель переключена, "declined" — «Не сейчас».
+ * `model` — v4, на которую перейдёт «Скачать и перейти», `size` — байты загрузки,
+ * `job` — идущая загрузка, `error` — почему не удалась последняя.
+ */
+export type V4OfferState = "" | "pending" | "accepted" | "declined";
+export type V4Offer = {
+  state: V4OfferState; model: string; size: number; downloaded: boolean; job: Job | null; error: string | null;
+};
+export const getV4Offer = (ep: Endpoint) => json<V4Offer>(ep, "/asr/v4-offer");
+/** «Скачать и перейти» (`model` — v4 из «Распознавания», иначе того же вида, что v3) или «Не сейчас». */
+export const answerV4Offer = (ep: Endpoint, answer: "accept" | "decline", model?: string) =>
+  json<V4Offer>(ep, "/asr/v4-offer", body("POST", model ? { answer, model } : { answer }));
 /** Копия настроек, базы голосов и служебных файлов перед установкой версии `target` (0.5). */
 export const backupBefore = (ep: Endpoint, target: string) =>
   json<{ path: string }>(ep, "/backup", body("POST", { target }));
 export const getDiagnostics = (ep: Endpoint, lines = 200) =>
   json<Record<string, unknown>>(ep, `/diagnostics?lines=${lines}`);
+/**
+ * Процессы Meet по ролям: `kind` — вид роли для порядка строк, `role` — подпись,
+ * `memory` — байты, `cpu` — % всей машины от прошлого запроса (null — первый замер).
+ */
+export type ProcessRow = { kind: string; role: string; count: number; memory: number; cpu: number | null };
+export type ProcessStats = { items: ProcessRow[]; total: { count: number; memory: number; cpu: number | null } };
+export const getProcessStats = (ep: Endpoint) => json<ProcessStats>(ep, "/diagnostics/processes");
 export const getDevices = (ep: Endpoint) => json<Devices>(ep, "/devices");
 /** macOS: разрешение «Микрофон» (как AVAuthorizationStatus). */
 export type MicPermission = "granted" | "denied" | "notDetermined" | "restricted";

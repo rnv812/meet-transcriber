@@ -30,7 +30,7 @@ def test_defaults_gigaam_on_cpu_whisper_on_gpu(tmp_path):
     cfg = settings.load(tmp_path / "нет.json").asr
     assert cfg.backend == "faster-whisper"
     assert cfg.cpu_backend == "gigaam"
-    assert cfg.gigaam_model == "v3_e2e_rnnt"
+    assert cfg.gigaam_model == "v4_rnnt"
     assert cfg.align_after_gigaam is False
     assert cfg.backend_for("cpu") == "gigaam" and cfg.backend_for("cuda") == "faster-whisper"
 
@@ -85,7 +85,8 @@ def test_gigaam_model_and_align_switch_roundtrip(tmp_path):
     cfg = settings.load(f).asr
     assert (cfg.gigaam_model, cfg.align_after_gigaam, cfg.backend) == ("v3_e2e_ctc", True, "gigaam")
     settings.patch({"asr": {"gigaam_model": "v9_нет"}}, f)
-    assert settings.load(f).asr.gigaam_model == "v3_e2e_rnnt"
+    # Новая установка (файла не было): неизвестная модель — умолчание новых, v4.
+    assert settings.load(f).asr.gigaam_model == "v4_rnnt"
 
 
 # --- выбор движка для встречи ----------------------------------------------
@@ -360,3 +361,79 @@ def test_whisper_prompt_leaves_half_the_context_for_the_text(tmp_path, monkeypat
     assert both[-4] == 1299                       # хвост предыдущего текста — свежий
     assert len(seen["prev_only"]) == 1 + half - 1 + 3   # без терминов — как было
     assert len(seen["huge_hot"]) <= half + len(Tokenizer.sot_sequence)
+
+
+# --- Multilingual-v2 для записей не на русском ---------------------------------
+
+
+MULTI = gigaam_asr.MULTILINGUAL_MODEL
+
+
+@pytest.fixture
+def multilingual(monkeypatch, gigaam_present):
+    """Multilingual-v2 скачана, русские модели — тоже."""
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
+
+
+def test_multilingual_list_has_21_languages_without_russian_duplicates():
+    langs = gigaam_asr.MULTILINGUAL_LANGUAGES
+    assert len(langs) == 21 == len(set(langs))
+    assert {"ru", "en", "kk", "de", "tt"} <= set(langs) and "ja" not in langs
+
+
+def test_english_recording_goes_to_multilingual_when_chosen(tmp_path, monkeypatch, multilingual):
+    _config(tmp_path, monkeypatch, {"language": "en", "foreign_model": MULTI})
+    _device(monkeypatch, "cpu")
+    choice = asr.choose()
+    assert (choice.backend, choice.gigaam_model, choice.language, choice.note) == ("gigaam", MULTI, "en", None)
+
+
+def test_detected_language_goes_to_multilingual(tmp_path, monkeypatch, multilingual):
+    _config(tmp_path, monkeypatch, {"language": "auto", "foreign_model": MULTI})
+    _device(monkeypatch, "cpu")
+    choice = asr.choose(tmp_path / "a.wav", detect=lambda p: ("de", 0.95))
+    assert (choice.backend, choice.gigaam_model, choice.language) == ("gigaam", MULTI, "de")
+
+
+def test_language_outside_its_list_goes_to_whisper(tmp_path, monkeypatch, multilingual):
+    _config(tmp_path, monkeypatch, {"language": "auto", "foreign_model": MULTI})
+    _device(monkeypatch, "cpu")
+    choice = asr.choose(tmp_path / "a.wav", detect=lambda p: ("ja", 0.97))
+    assert (choice.backend, choice.note) == ("faster-whisper", asr.NOT_RUSSIAN)
+
+
+def test_chosen_but_not_downloaded_goes_to_whisper(tmp_path, monkeypatch, gigaam_present):
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: name != MULTI)
+    _config(tmp_path, monkeypatch, {"language": "en", "foreign_model": MULTI})
+    _device(monkeypatch, "cpu")
+    choice = asr.choose()
+    assert (choice.backend, choice.note) == ("faster-whisper", asr.NOT_RUSSIAN)
+
+
+def test_whisper_stays_for_foreign_records_by_default(tmp_path, monkeypatch, multilingual):
+    _config(tmp_path, monkeypatch, {"language": "en"})
+    _device(monkeypatch, "cpu")
+    assert asr.choose().backend == "faster-whisper"
+
+
+def test_unsure_detection_stays_on_the_russian_model(tmp_path, monkeypatch, multilingual):
+    _config(tmp_path, monkeypatch, {"language": "auto", "foreign_model": MULTI, "gigaam_model": "v3_e2e_ctc"})
+    _device(monkeypatch, "cpu")
+    choice = asr.choose(tmp_path / "a.wav", detect=lambda p: ("en", 0.5))
+    assert (choice.backend, choice.gigaam_model, choice.language) == ("gigaam", "v3_e2e_ctc", None)
+
+
+def test_language_reaches_gigaam_transcription(tmp_path, monkeypatch):
+    got = {}
+
+    def fake(path, *, model_name, device, **kw):
+        got.update(model_name=model_name, **kw)
+        return []
+
+    monkeypatch.setattr(gigaam_asr, "transcribe", fake)
+    monkeypatch.setattr(asr, "torch_device", lambda *a, **k: "cpu")
+    asr.transcribe_wav(tmp_path / "a.wav", choice=asr.Choice("gigaam", "cpu", MULTI, language="en"))
+    assert got == {"model_name": MULTI, "language": "en"}
+    got.clear()
+    asr.transcribe_wav(tmp_path / "a.wav", choice=asr.Choice("gigaam", "cpu", "v4_rnnt"))
+    assert got == {"model_name": "v4_rnnt"}

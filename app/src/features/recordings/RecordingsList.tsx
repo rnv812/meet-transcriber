@@ -26,6 +26,7 @@ import { QueryChips } from "./QueryChips";
 import { ImportZone } from "./ImportZone";
 import { RecordingItem, type ItemActions, type PickHow } from "./RecordingItem";
 import { SearchSuggest } from "./SearchSuggest";
+import { V4OfferPlaque } from "./V4OfferPlaque";
 import { IconButton } from "../../ui/IconButton";
 import { Skeleton } from "../../ui/Loading";
 import { GroupHeader, groupEmptyState } from "../groups/GroupHeader";
@@ -455,6 +456,7 @@ export function RecordingsList({
           <IconButton icon={X} size="xs" label="Скрыть сообщение" onClick={() => setNotice(null)} />
         </div>
       )}
+      <V4OfferPlaque endpoint={endpoint} />
       {picking && endpoint && (
         <div className="rec-pickbar" role="toolbar" aria-label="Выбранные записи">
           <div className="rec-pickbar__row">

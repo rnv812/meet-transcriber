@@ -72,7 +72,7 @@ CATALOGUE = (
         "kind": ASR,
         "backend": "gigaam",
         "title": "GigaAM v3 — русский",
-        "note": "по умолчанию на процессоре: быстро, с пунктуацией; только русский язык",
+        "note": "прежняя модель по умолчанию: быстро, с пунктуацией; только русский язык",
         "size_gb": 0.45,
         "language": "ru",
     },
@@ -90,7 +90,8 @@ CATALOGUE = (
         "kind": ASR,
         "backend": "gigaam",
         "title": "GigaAM-v4 — русский",
-        "note": "новее v3: по замерам Сбера ошибок примерно на треть меньше; с пунктуацией",
+        "note": "по умолчанию на процессоре: по замерам Сбера ошибок примерно на треть меньше, "
+                "чем у v3; с пунктуацией",
         "size_gb": 0.49,
         "language": "ru",
     },
@@ -102,6 +103,20 @@ CATALOGUE = (
         "note": "быстрее, чуть менее точно",
         "size_gb": 0.47,
         "language": "ru",
+    },
+    {
+        # Для записей не на русском (`asr.foreign_model`), рядом с Whisper: 21
+        # язык, остальные — Whisper. Только Windows (`platform`): на Mac одна
+        # модель на все встречи, без деления по языку.
+        "id": GIGAAM_PREFIX + "multilingual_v2_rnnt",
+        "kind": ASR,
+        "backend": "gigaam",
+        "title": "GigaAM Multilingual-v2",
+        "note": "для записей не на русском: 21 язык, в том числе английский, казахский, "
+                "немецкий; остальные языки распознаёт Whisper",
+        "size_gb": 1.47,
+        "language": "multi",
+        "platform": "windows",
     },
     {
         # MLX Whisper (meet.mlx_asr) — модели на видеоядрах Apple Silicon. Только
@@ -161,11 +176,11 @@ CATALOGUE = (
 
 
 def catalogue() -> list[dict]:
-    """Модели каталога для этой машины: строки с `platform` ("macos") — только
-    на своей платформе (показ в окне и загрузка)."""
+    """Модели каталога для этой машины: строки с `platform` ("macos",
+    "windows") — только на своей платформе (показ в окне и загрузка)."""
     from meet import plat
 
-    here = "macos" if plat.is_macos() else None
+    here = "macos" if plat.is_macos() else "windows"
     return [m for m in CATALOGUE if m.get("platform") in (None, here)]
 
 
