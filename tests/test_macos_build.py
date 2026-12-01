@@ -236,6 +236,36 @@ def test_device_watch_speaks_the_python_protocol():
     assert "Darwin.read(STDIN_FILENO" in watch[:watch.index("\n}\n")]
 
 
+def test_mic_users_watch_speaks_the_python_protocol():
+    """`--watch-mic-users`: строка в формате `--mic-users` сразу и на каждую
+    смену состава; поводы перечитать — список процессов CoreAudio, `IsRunning`
+    процесса и `DeviceIsRunningSomewhere` устройств ввода и вывода по
+    умолчанию, плюс страховка без новых процессов; на `IsRunningInput`
+    CoreAudio уведомлений не шлёт, на него не подписываемся."""
+    swift = (ROOT / "mac" / "audiotap" / "main.swift").read_text(encoding="utf-8")
+    assert '"--watch-mic-users"' in swift
+    assert '"watch_mic_users": micUsers' in swift  # --self-test
+    usage = next(line for line in swift.splitlines() if 'printError("использование:' in line)
+    assert "--watch-mic-users" in usage
+    watch = _block(swift, "final class MicUsersWatch", "\n}\n")
+    for name in ("kAudioHardwarePropertyProcessObjectList", "kAudioProcessPropertyIsRunning",
+                 "kAudioDevicePropertyDeviceIsRunningSomewhere",
+                 "kAudioHardwarePropertyDefaultInputDevice",
+                 "kAudioHardwarePropertyDefaultOutputDevice",
+                 "AudioObjectAddPropertyListenerBlock", "AudioObjectRemovePropertyListenerBlock",
+                 "audioProcesses()", "lastState"):
+        assert name in watch, name
+    assert "kAudioProcessPropertyIsRunningInput" not in watch
+    assert "kAudioProcessPropertyIsRunningOutput" not in watch
+    # Та же строка, что у --mic-users, — её разбирает audiotap.parse_mic_users.
+    assert '"meet_audiotap": protocolVersion, "supported": true, "processes": processes' in swift
+    assert re.search(r"private let recheckEvery = 15(\.0)?\b", watch)
+    # Выход по концу stdin — как у --watch-devices.
+    run = _block(swift, "func watchMicUsers()")
+    assert "Darwin.read(STDIN_FILENO" in run
+    assert "dispatchMain()" in run
+
+
 def test_workflow_dry_run_skips_windows_and_publishing():
     assert "workflow_dispatch:" in WORKFLOW
     assert re.search(r"macos_only:\n\s+description: .+\n\s+type: boolean\n\s+default: true", WORKFLOW)

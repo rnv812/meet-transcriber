@@ -36,6 +36,14 @@
 //       Одна строка JSON: процессы, которые сейчас слушают микрофон или
 //       играют звук (CoreAudio, macOS 14+; раньше — "supported": false), у
 //       каждого — "input_devices": UID устройств ввода, которые он слушает.
+//   meet-audiotap --watch-mic-users
+//       Пока открыт stdin: строка в формате --mic-users сразу и на каждую смену
+//       состава программ со звуком. Поводы перечитать — список процессов
+//       CoreAudio, IsRunning процесса, DeviceIsRunningSomewhere устройств ввода
+//       и вывода по умолчанию; страховка — раз в 15 с. Одинаковые строки
+//       подряд не повторяются. Детектор звонка резидента держит один такой
+//       процесс на всё слежение вместо запуска --mic-users на каждый опрос.
+//       macOS старше 14: одна строка "supported": false и выход.
 //   meet-audiotap --watch-devices
 //       Пока открыт stdin: строка JSON сразу и на каждую перемену —
 //       {"meet_audiotap": 1, "watch": "start" | "default" | "devices" | "alive",
@@ -184,6 +192,7 @@ func selfTest() -> Never {
         "exclude_pid": true,
         "permissions": true,
         "watch_devices": true,
+        "watch_mic_users": micUsers,
         "process_tap": processTap,
         "format": "s16le",
     ])
@@ -433,10 +442,9 @@ final class DeviceWatch {
 
 var watchHolder: DeviceWatch?
 
-func watchDevices() -> Never {
-    signal(SIGPIPE, SIG_IGN)
-    // Уведомления HAL — на его собственном потоке, а не на главном цикле
-    // событий (у программы командной строки он не крутится).
+/// Уведомления HAL — на его собственном потоке, а не на главном цикле
+/// событий (у программы командной строки он не крутится).
+func notifyOnHALThread() {
     var runLoop: CFRunLoop? = nil
     var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyRunLoop,
@@ -444,10 +452,159 @@ func watchDevices() -> Never {
         mElement: kAudioObjectPropertyElementMain)
     _ = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
                                    UInt32(MemoryLayout<CFRunLoop?>.size), &runLoop)
+}
+
+func watchDevices() -> Never {
+    signal(SIGPIPE, SIG_IGN)
+    notifyOnHALThread()
     let watch = DeviceWatch()
     watchHolder = watch
     watch.start()
     // Конец stdin — запись кончилась (или резидент умер): выходим.
+    Thread.detachNewThread {
+        var byte: UInt8 = 0
+        while Darwin.read(STDIN_FILENO, &byte, 1) > 0 {}
+        exit(exitOK)
+    }
+    dispatchMain()
+}
+
+// MARK: - --watch-mic-users
+
+/// Слежение за программами со звуком: строка в формате --mic-users сразу и на
+/// каждую смену состава. О смене IsRunningInput и IsRunningOutput процесса
+/// CoreAudio не уведомляет, поэтому поводы перечитать — список процессов,
+/// IsRunning каждого процесса и DeviceIsRunningSomewhere устройств ввода и
+/// вывода по умолчанию; страховка — перечитывание раз в recheckEvery секунд
+/// (без новых процессов). Все обратные вызовы CoreAudio и печать — на одной
+/// последовательной очереди.
+@available(macOS 14.0, *)
+final class MicUsersWatch {
+    private let queue = DispatchQueue(label: "meet-audiotap.mic-users")
+    private let system = AudioObjectID(kAudioObjectSystemObject)
+    private let recheckEvery = 15.0
+    /// Процессы CoreAudio и их подписки на IsRunning.
+    private var processListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+    /// Устройство по умолчанию (ввода, вывода) и подписка на его
+    /// DeviceIsRunningSomewhere — по селектору устройства по умолчанию.
+    private var runningDevices: [AudioObjectPropertySelector:
+        (device: AudioObjectID, block: AudioObjectPropertyListenerBlock)] = [:]
+    private var timer: DispatchSourceTimer?
+    private var lastState: NSDictionary?
+
+    func start() {
+        queue.async {
+            self.listen(kAudioHardwarePropertyProcessObjectList)
+            self.listen(kAudioHardwarePropertyDefaultInputDevice)
+            self.listen(kAudioHardwarePropertyDefaultOutputDevice)
+            self.followProcesses()
+            self.followDevices()
+            self.report()
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + self.recheckEvery, repeating: self.recheckEvery)
+            timer.setEventHandler { [weak self] in self?.report() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    private func listen(_ selector: AudioObjectPropertySelector) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let status = AudioObjectAddPropertyListenerBlock(system, &address, queue) { [weak self] _, _ in
+            self?.changed()
+        }
+        if status != noErr {
+            printError("CoreAudio: подписка на программы со звуком не удалась (\(status))")
+        }
+    }
+
+    private func changed() {
+        followProcesses()
+        followDevices()
+        report()
+    }
+
+    /// Подписаться на IsRunning новых процессов CoreAudio, отписаться от ушедших.
+    private func followProcesses() {
+        let current = Set(readObjects(system, kAudioHardwarePropertyProcessObjectList) ?? [])
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunning,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let gone = processListeners.keys.filter { !current.contains($0) }
+        for object in gone {
+            if let block = processListeners[object] {
+                _ = AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+            }
+            processListeners[object] = nil
+        }
+        for object in current where processListeners[object] == nil {
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.report() }
+            if AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr {
+                processListeners[object] = block
+            }
+        }
+    }
+
+    /// Слушать DeviceIsRunningSomewhere устройств ввода и вывода по умолчанию:
+    /// звонок включает микрофон и динамики. Сменилось устройство — переподписаться.
+    private func followDevices() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice] {
+            let device = readUInt32(system, selector) ?? AudioObjectID(kAudioObjectUnknown)
+            if let old = runningDevices[selector] {
+                if old.device == device { continue }
+                _ = AudioObjectRemovePropertyListenerBlock(old.device, &address, queue, old.block)
+                runningDevices[selector] = nil
+            }
+            guard device != kAudioObjectUnknown else { continue }
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.report() }
+            if AudioObjectAddPropertyListenerBlock(device, &address, queue, block) == noErr {
+                runningDevices[selector] = (device: device, block: block)
+            }
+        }
+    }
+
+    /// Строка о программах со звуком; такая же, как прошлая, — не печатается.
+    private func report() {
+        var state: [String: Any]
+        if let processes = audioProcesses() {
+            state = ["supported": true, "processes": processes]
+        } else {
+            state = ["supported": false, "note": "CoreAudio не ответил", "processes": [Any]()]
+        }
+        let snapshot = NSDictionary(dictionary: state)
+        if let last = lastState, last.isEqual(snapshot) { return }
+        lastState = snapshot
+        state["meet_audiotap"] = protocolVersion
+        printJSON(state)
+    }
+}
+
+/// Держит слежение живым (тип доступен только на macOS 14+).
+var micUsersHolder: AnyObject?
+
+func watchMicUsers() -> Never {
+    signal(SIGPIPE, SIG_IGN)
+    if #available(macOS 14.0, *) {
+        notifyOnHALThread()
+        let watch = MicUsersWatch()
+        micUsersHolder = watch
+        watch.start()
+    } else {
+        // Событий нет: ответ один и выход — резидент переходит на редкий
+        // разовый --mic-users, пока открыта программа звонка.
+        printJSON(["meet_audiotap": protocolVersion, "supported": false,
+                   "note": "нужна macOS 14 или новее", "processes": [Any]()])
+        exit(exitOK)
+    }
+    // Конец stdin — слежение кончилось (или резидент умер): выходим.
     Thread.detachNewThread {
         var byte: UInt8 = 0
         while Darwin.read(STDIN_FILENO, &byte, 1) > 0 {}
@@ -1308,11 +1465,13 @@ case "--request-screen"?:
     requestScreen()
 case "--watch-devices"?:
     watchDevices()
+case "--watch-mic-users"?:
+    watchMicUsers()
 case "--stream"?:
     runStream(arguments)
 case "--check-tap"?:
     checkTap(arguments)
 default:
-    printError("использование: meet-audiotap --stream [--rate 48000] [--channels 1] [--exclude-pid N] [--source screencapturekit|process_tap] | --check-tap [--seconds 5] [--exclude-pid N] | --mic-users | --watch-devices | --preflight | --mic-status | --request-mic | --request-screen | --self-test")
+    printError("использование: meet-audiotap --stream [--rate 48000] [--channels 1] [--exclude-pid N] [--source screencapturekit|process_tap] | --check-tap [--seconds 5] [--exclude-pid N] | --mic-users | --watch-mic-users | --watch-devices | --preflight | --mic-status | --request-mic | --request-screen | --self-test")
     exit(exitUsage)
 }

@@ -34,15 +34,25 @@
 См. спеку docs/superpowers/specs/2026-08-07-dion-auto-record-design.md.
 
 **macOS** (экспериментально): реестра и WASAPI нет. Оба сигнала — от
-помощника `meet-audiotap --mic-users` (CoreAudio, macOS 14+): какие процессы
-сейчас слушают микрофон и какие играют звук. Списки программ в настройках —
+помощника (CoreAudio, macOS 14+): какие процессы сейчас слушают микрофон и
+какие играют звук. На всё время слежения поднимается один помощник
+`meet-audiotap --watch-mic-users` (`MacUsersWatch`), который сам сообщает о
+каждой смене по событиям системы, — новый процесс на каждый опрос садил бы
+батарею. Не запустился или замолчал — запасной путь: разовый `--mic-users`
+не чаще раза в MAC_POLL_S и только пока запущена программа из списка; новая
+попытка поднять помощника — при следующем входе в слежение.
+
+Списки программ в настройках —
 на macOS это имена процессов как есть («zoom.us», «Microsoft Teams», «Slack»;
 сверка без учёта регистра, «… Helper» подходит), а имена exe Windows (старый
 или перенесённый конфиг) переводятся в них через `MAC_NAMES`: «Zoom.exe» →
 «zoom.us», «chrome.exe» → «Google Chrome».
 Заголовки окон браузера на macOS не читаются — сайт звонка не определяется."""
 
+import json
 import re
+import subprocess
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -105,9 +115,18 @@ MAC_NAMES = {
     "brave.exe": ("Brave Browser",),
     "vivaldi.exe": ("Vivaldi",),
 }
-# Ответ помощника живёт столько: за один опрос детектор спрашивает микрофон
-# у каждой программы из списка, а помощник — подпроцесс.
-MAC_USERS_TTL_S = 1.0
+# Запасной путь без долгоживущего помощника: разовый `--mic-users` не чаще
+# раза в столько секунд и только пока запущена программа из списка.
+MAC_POLL_S = 10.0
+# Сколько ждать первую строку долгоживущего помощника при входе в слежение.
+MAC_WATCH_FIRST_S = 0.5
+MAC_WATCH_STOP_S = 3.0
+# Запуск долгоживущего помощника — точка подмены для тестов.
+_users_popen = subprocess.Popen
+# Долгоживущий помощник идущего слежения (`mac_watch_open`), программы из
+# списка для запасного пути и последний ответ разового `--mic-users`.
+_mac_watch: "MacUsersWatch | None" = None
+_mac_programs: "tuple[str, ...]" = ()
 _mac_users_cache: "tuple[float, list | None] | None" = None
 
 
@@ -147,13 +166,143 @@ def mac_match(process_name: str, exe_name: str) -> bool:
     return True
 
 
+class MacUsersWatch:
+    """Программы со звуком по CoreAudio от одного помощника
+    `meet-audiotap --watch-mic-users` на всё время слежения: он печатает строку
+    на каждую смену состава, `users` — последняя (`audiotap.parse_mic_users`;
+    None — ответить нечем, например macOS 13). Помощника нет, он прежний
+    (режима не знает) или замолчал — `done`, и детектор переходит на редкий
+    разовый `--mic-users` (`_mac_users`)."""
+
+    def __init__(self, popen=None, helper: "str | None" = None) -> None:
+        self._popen = popen
+        self._helper = helper
+        self._proc = None
+        self._reader: "threading.Thread | None" = None
+        self._first = threading.Event()
+        self.users: "list | None" = None
+        self.done = False
+
+    def start(self, wait: float = MAC_WATCH_FIRST_S) -> None:
+        """Запустить помощника и подождать первую строку не дольше `wait`."""
+        from meet import audiotap
+
+        helper = self._helper or audiotap.helper_path()
+        if not helper:
+            self.done = True
+            return
+        try:
+            self._proc = (self._popen or _users_popen)(
+                audiotap.watch_users_command(helper),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, ValueError):
+            self.done = True
+            return
+        self._reader = threading.Thread(target=self._read, args=(self._proc.stdout,),
+                                        name="meet-audiotap-users", daemon=True)
+        self._reader.start()
+        self._first.wait(wait)
+
+    def _read(self, stdout) -> None:
+        from meet import audiotap
+
+        try:
+            while True:
+                raw = stdout.readline()
+                if not raw:
+                    break
+                text = raw.decode("utf-8", errors="replace")
+                try:
+                    data = json.loads(text)
+                except ValueError:
+                    continue  # шум в stdout — прежний ответ остаётся
+                if not isinstance(data, dict) or data.get("meet_audiotap") != audiotap.PROTOCOL:
+                    continue
+                self.users = audiotap.parse_mic_users(text)
+                self._first.set()
+        except (OSError, ValueError):
+            pass
+        # Помощник замолчал: о текущих программах он больше не знает.
+        self.users = None
+        self.done = True
+        self._first.set()
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            try:
+                proc.stdin.close()  # помощник выходит по концу stdin
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=MAC_WATCH_STOP_S)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=MAC_WATCH_STOP_S)
+                except Exception:
+                    pass
+        if self._reader is not None and self._reader.is_alive():
+            self._reader.join(timeout=MAC_WATCH_STOP_S)
+
+
+def mac_watch_open(programs) -> None:
+    """Вход в слежение на macOS: поднять долгоживущего помощника, если его нет
+    или прежний замолчал (новая попытка — только здесь). `programs` — имена
+    из списка автозаписи: по ним запасной путь решает, спрашивать ли."""
+    global _mac_watch, _mac_programs, _mac_users_cache
+    _mac_programs = tuple(programs)
+    holder = _mac_watch
+    if holder is not None and not holder.done:
+        return
+    if holder is not None:
+        holder.close()
+    _mac_users_cache = None
+    holder = MacUsersWatch()
+    _mac_watch = holder
+    holder.start()
+
+
+def mac_watch_close() -> None:
+    """Выход из слежения: закрыть помощника и забыть запасной ответ."""
+    global _mac_watch, _mac_users_cache
+    holder, _mac_watch = _mac_watch, None
+    _mac_users_cache = None
+    if holder is not None:
+        holder.close()
+
+
+def mac_watch_alive() -> bool:
+    """Слежение идёт через долгоживущего помощника (а не запасным опросом)."""
+    holder = _mac_watch
+    return holder is not None and not holder.done
+
+
+def _mac_program_running() -> bool:
+    """Запущена ли программа из списка автозаписи; psutil нет — считаем, что да."""
+    for name in _mac_programs:
+        running = process_running(name)
+        if running is None or running:
+            return True
+    return False
+
+
 def _mac_users(now: "float | None" = None) -> "list | None":
-    """Процессы со звуком от помощника, не чаще раза в MAC_USERS_TTL_S."""
+    """Процессы со звуком. Идёт слежение через помощника — его последняя
+    строка, без нового процесса. Иначе запасной путь: разовый `--mic-users` не
+    чаще раза в MAC_POLL_S и только пока запущена программа из списка; ни одной
+    не запущено — никто из них звук и не держит (пустой список)."""
     global _mac_users_cache
+    holder = _mac_watch
+    if holder is not None and not holder.done:
+        return holder.users
     now = time.monotonic() if now is None else now
     cached = _mac_users_cache
-    if cached is not None and now - cached[0] < MAC_USERS_TTL_S:
+    if cached is not None and now - cached[0] < MAC_POLL_S:
         return cached[1]
+    if not _mac_program_running():
+        return []
     from meet import audiotap
 
     users = audiotap.mic_users()
@@ -352,8 +501,45 @@ class Signals:
         self._render_at = None
         self.browser_call: "dict | None" = None
         self.browser_note: "str | None" = None
+        # macOS: о запасном опросе уже сказано в журнале этого слежения.
+        self._mac_noted = False
+
+    def open(self) -> None:
+        """Начать слежение за звонком. На macOS — поднять долгоживущего
+        помощника (см. docstring модуля)."""
+        if not plat.is_macos():
+            return
+        mac_watch_open(self.exe_names + self.browsers)
+        self._mac_noted = False
+        self._note_mac_fallback()
+
+    def _note_mac_fallback(self) -> None:
+        """Строка в журнал один раз за слежение: помощник не запустился или
+        замолчал, сигналы — запасным опросом."""
+        if self._mac_noted or mac_watch_alive():
+            return
+        self._mac_noted = True
+        if self.log is not None:
+            self.log(f"помощник слежения за звуком программ недоступен — спрашиваю "
+                     f"не чаще раза в {MAC_POLL_S:g} с, пока открыта программа звонка")
+
+    def close(self) -> None:
+        """Кончить слежение: закрыть помощника на macOS и забыть всё о прошлом
+        звонке — следующее слежение начнётся с чистого листа."""
+        if plat.is_macos():
+            mac_watch_close()
+        self._browser_live = None
+        self._mic_since = {}
+        self._browser_render = None
+        self._browser_render_at = None
+        self._render = None
+        self._render_at = None
+        self.browser_call = None
+        self.browser_note = None
 
     def read(self, now: float) -> "tuple[bool, bool | None, bool | None]":
+        if plat.is_macos():
+            self._note_mac_fallback()
         mic = None
         for name in self.exe_names:
             one = mic_busy(name)
@@ -669,9 +855,10 @@ class Watcher:
 class WatchLog:
     """Журнал детектора — `%LOCALAPPDATA%/meet/watch.log`.
 
-    Пишется всегда, даже когда автозапись выключена: по нему видно, как ведут
-    себя сигналы на живых встречах (отпускает ли клиент микрофон на мьюте,
-    переживает ли реконнект), и можно калибровать, ничего не записывая.
+    Пишется, пока резидент следит за звонком (включена автозапись или идёт
+    автоматическая запись): по нему видно, как ведут себя сигналы на живых
+    встречах (отпускает ли клиент микрофон на мьюте, переживает ли
+    реконнект). Без автозаписи сигналов и пульса детектора в нём нет.
     Ошибки журнала глотаются — он не должен мешать записи."""
 
     def __init__(self, path: Path) -> None:

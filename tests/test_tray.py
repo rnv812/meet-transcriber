@@ -388,13 +388,112 @@ def _fixed_signals(app, monkeypatch, call, mic=True, render=None):
     monkeypatch.setattr(app.signals, "read", lambda now: (call, mic, render))
 
 
-def test_disabled_auto_record_only_logs(monkeypatch, tmp_path):
-    app = _app(monkeypatch, tmp_path, enabled=False)
-    _fixed_signals(app, monkeypatch, call=True)
-    monkeypatch.setattr(app, "_auto_start", lambda: 1 / 0)
-    app._watch_tick()
-    assert app.watcher.state == watch.Watcher.RECORDING  # машина крутится
-    assert "микрофон да" in (tmp_path / "meet" / "watch.log").read_text("utf-8")
+class _Signals:
+    """Источник сигналов без реестра и помощника: считает чтения, открытия и
+    закрытия."""
+
+    def __init__(self, call=False, mic=None, render=None):
+        self.answer = (call, mic, render)
+        self.reads = self.opened = self.closed = 0
+        self.browser_call = None
+        self.browser_note = None
+
+    def open(self):
+        self.opened += 1
+
+    def close(self):
+        self.closed += 1
+
+    def read(self, now):
+        self.reads += 1
+        return self.answer
+
+
+def _quiet_app(monkeypatch, tmp_path, enabled, signals):
+    """Трей с подменённым источником сигналов и опросом на каждом такте."""
+    app = _app(monkeypatch, tmp_path, enabled=enabled)
+    app.signals = signals
+    app.cfg["poll_seconds"] = 0
+    return app
+
+
+def _log_text(tmp_path) -> str:
+    path = tmp_path / "meet" / "watch.log"
+    return path.read_text("utf-8") if path.exists() else ""
+
+
+def test_disabled_auto_record_does_not_watch_at_all(monkeypatch, tmp_path):
+    """Автозапись выключена, записи нет: сигналы не читаются, журнал детектора
+    не растёт, пульса нет."""
+    signals = _Signals(call=True, mic=True)
+    app = _quiet_app(monkeypatch, tmp_path, False, signals)
+    app._last_beat = -tray.HEARTBEAT_S  # пульс был бы на первом же такте
+    before = _log_text(tmp_path)
+    for _ in range(10):
+        app._tick()
+    assert signals.reads == 0 and signals.opened == 0
+    assert _log_text(tmp_path) == before
+    assert app.watcher.state == watch.Watcher.IDLE
+
+
+def test_enabling_auto_record_starts_watching_from_a_clean_detector(monkeypatch, tmp_path):
+    signals = _Signals(call=True, mic=True)
+    app = _quiet_app(monkeypatch, tmp_path, True, signals)
+    monkeypatch.setattr(app, "_auto_start", lambda: None)
+    app._tick()
+    assert signals.opened == 1 and signals.reads == 1
+    app.watcher.suppress()  # человек остановил запись посреди звонка
+    app.cfg["enabled"] = False  # переключатель в трее/настройках
+    app._tick()
+    assert signals.closed == 1 and signals.reads == 1
+    assert app._last_signals is None  # окну — пустые сигналы
+    assert app.watcher.state == watch.Watcher.IDLE
+    app.cfg["enabled"] = True
+    starts = []
+    monkeypatch.setattr(app, "_auto_start", lambda: starts.append(1))
+    app._tick()
+    assert signals.opened == 2 and signals.reads == 2
+    assert starts == [1]  # чистый детектор: идущий звонок начинает запись
+
+
+def test_auto_record_off_mid_auto_recording_watches_until_it_stops(monkeypatch, tmp_path):
+    """Автозапись выключили во время автоматической записи: слежение идёт, STOP
+    останавливает запись, после этого слежение прекращается."""
+    signals = _Signals(call=False, mic=False)
+    app = _quiet_app(monkeypatch, tmp_path, True, signals)
+    app._tick()
+    app.recording = True
+    app.source = tray.AUTO
+    app.started = time.monotonic() - 600
+    app.watcher.state = watch.Watcher.GRACE
+    app.watcher.grace_until = 0.0  # ожидание повторного подключения кончилось
+    app.cfg["enabled"] = False
+    stops = []
+
+    def stop(hook=True):
+        stops.append(hook)
+        app.recording = False
+        app.source = None
+
+    monkeypatch.setattr(app, "stop_recording", stop)
+    app._tick()
+    assert stops == [True] and signals.reads == 2 and signals.closed == 0
+    app._tick()
+    assert signals.closed == 1 and signals.reads == 2
+    app._tick()
+    assert signals.reads == 2
+
+
+def test_manual_recording_without_auto_record_is_not_watched(monkeypatch, tmp_path):
+    signals = _Signals(call=False, mic=False)
+    app = _quiet_app(monkeypatch, tmp_path, False, signals)
+    app.recording = True
+    app.source = tray.MANUAL
+    monkeypatch.setattr(app, "stop_recording", lambda **k: 1 / 0)
+    for _ in range(5):
+        app._tick()
+    assert signals.reads == 0 and signals.opened == 0
+    assert app.recording is True
 
 
 def test_auto_record_off_mid_auto_recording_still_auto_stops(monkeypatch, tmp_path):
@@ -884,6 +983,11 @@ def test_exit_signals_off_the_main_thread_are_skipped_with_a_log_line(monkeypatc
 def test_main_headless_flag(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.delenv("MEET_DATA_DIR", raising=False)
+    # main() кладёт pid оболочки в окружение процесса — вернуть как было, иначе
+    # следующие тесты захвата видят чужой --exclude-pid. setenv запоминает
+    # прежнее состояние, и после теста переменной снова нет.
+    monkeypatch.setenv("MEET_EXCLUDE_PID", "")
+    monkeypatch.delenv("MEET_EXCLUDE_PID")
     seen = {}
     monkeypatch.setattr(tray, "_resident_alive", lambda: False)
     monkeypatch.setattr(tray.TrayApp, "run_headless",

@@ -80,9 +80,11 @@ def _out_root() -> Path:
 
 
 def _auto_config() -> dict:
-    """Настройки автозаписи с дефолтами. Секции нет — автозапись выключена,
-    но детектор всё равно опрашивается и пишет журнал: так можно неделю
-    смотреть на поведение сигналов, ничего не записывая."""
+    """Настройки автозаписи с дефолтами. Секции нет — автозапись выключена.
+    Без автозаписи резидент за звонком не следит вовсе: ни опроса сигналов,
+    ни помощника на macOS, ни строк в журнале детектора. Исключение —
+    автоматическая запись, начатая до выключения: за звонком следят, пока она
+    не остановится (`TrayApp._watch_wanted`)."""
     return _settings().auto_record.to_raw()
 
 
@@ -421,6 +423,8 @@ class TrayApp:
         self._retry_after = 0.0
         self._last_poll = 0.0
         self._last_beat = 0.0
+        # Идёт слежение за звонком (см. _watch_gate).
+        self._watching = False
         self._last_signals = None
         self._last_browser_note = None
         self._title = None
@@ -921,7 +925,8 @@ class TrayApp:
             self.log(f"неизвестная команда, пропускаю: {command!r}")
         self._collect_error()
         self._update_title()
-        self._watch_tick()
+        if self._watch_gate():
+            self._watch_tick()
 
     def _collect_error(self) -> None:
         """Запись не стартовала (нет устройства, чужой lock) — вернуться в
@@ -956,6 +961,33 @@ class TrayApp:
             self._title = title
             self.icon.title = title
 
+    def _watch_wanted(self) -> bool:
+        """Следить за звонком нужно, пока включена автозапись или идёт
+        автоматическая запись: начатую до выключения автозаписи останавливает
+        только конец звонка, и без слежения она писала бы до выхода трея."""
+        return bool(self.cfg["enabled"]) or (self.recording and self.source == AUTO)
+
+    def _watch_gate(self) -> bool:
+        """Включить или выключить слежение по `_watch_wanted`; True — следим.
+
+        Выключение закрывает источник сигналов (на macOS — помощника), забывает
+        последние сигналы и ставит новый детектор: включение начинается с
+        чистого состояния, как после запуска трея."""
+        wanted = self._watch_wanted()
+        if wanted and not self._watching:
+            self._watching = True
+            self.signals.open()
+            self.log("слежение за звонком включено")
+        elif not wanted and self._watching:
+            self._watching = False
+            self.signals.close()
+            self._last_signals = None
+            self._last_browser_note = None
+            self._call_end = None
+            self.watcher = watch.Watcher(self.cfg["grace_minutes"] * 60.0)
+            self.log("слежение за звонком выключено: автозапись выключена")
+        return wanted
+
     def _watch_tick(self) -> None:
         now = time.monotonic()
         if now - self._last_poll < self.cfg["poll_seconds"]:
@@ -986,9 +1018,10 @@ class TrayApp:
             self.log(f"{before} → {self.watcher.state}")
             if self.watcher.state == watch.Watcher.GRACE:
                 self._call_end = now  # длительность звонка без хвоста грейса
-        # Выключатель автозаписи запрещает только новые старты. STOP детектор
-        # выдаёт ровно один раз: проглоти его, пока идёт автозапись, начатая до
-        # выключения, — и она писала бы до выхода трея.
+        # С выключенной автозаписью сюда доходит только слежение за
+        # автозаписью, начатой до выключения (_watch_wanted): новых стартов
+        # нет, а STOP, который детектор выдаёт ровно один раз, обязан дойти —
+        # иначе она писала бы до выхода трея.
         if decision == watch.START:
             self._log_call_cause(mic, render)
         if decision == watch.START and self.cfg["enabled"]:

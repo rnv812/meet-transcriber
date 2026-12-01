@@ -24,6 +24,13 @@
   слушают микрофон (и играют звук), по CoreAudio (macOS 14+; раньше —
   `supported: false`); у каждого — `input_devices`, UID устройств ввода,
   которые он слушает (прежний помощник их не сообщает);
+* `meet-audiotap --watch-mic-users` — пока открыт stdin: строка в формате
+  `--mic-users` сразу и на каждую смену состава (поводы — список процессов
+  CoreAudio, `IsRunning` процесса, `DeviceIsRunningSomewhere` устройств ввода
+  и вывода по умолчанию; страховочное перечитывание раз в 15 с). Одинаковые
+  строки подряд не повторяются. По нему детектор звонка следит без нового
+  процесса на каждый опрос (`watch.MacUsersWatch`). macOS старше 14 — одна
+  строка `supported: false` и выход; прежний помощник режима не знает (код 64);
 * `meet-audiotap --watch-devices` — пока открыт stdin: строка JSON сразу и на
   каждую перемену — устройство ввода по умолчанию (`default_input`: uid, имя,
   тип подключения `transport`, `alive`) и все устройства ввода (`inputs`).
@@ -450,6 +457,11 @@ def bluetooth_mic_in_use(users: "list[dict] | None", uid: str,
 
 def watch_command(helper: str) -> list[str]:
     return [helper, "--watch-devices"]
+
+
+def watch_users_command(helper: str) -> list[str]:
+    """Долгоживущий режим «кто со звуком»: строки разбирает `parse_mic_users`."""
+    return [helper, "--watch-mic-users"]
 
 
 def _device_of(item) -> "dict | None":

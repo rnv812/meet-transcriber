@@ -1340,6 +1340,15 @@ def test_watch_line_out_of_protocol_is_skipped(text):
     assert audiotap.parse_devices(text) is None
 
 
+def test_watch_mic_users_command_and_lines():
+    """Долгоживущий режим печатает строки в формате `--mic-users`: их разбирает
+    тот же `parse_mic_users`."""
+    assert audiotap.watch_users_command("/r/meet-audiotap") == ["/r/meet-audiotap",
+                                                                "--watch-mic-users"]
+    line = (FIXTURES / "mic_users.json").read_text(encoding="utf-8").strip()
+    assert audiotap.parse_mic_users(line)[0]["name"] == "zoom.us"
+
+
 def test_mic_users_carry_input_devices_when_the_helper_knows_them():
     users = audiotap.parse_mic_users((FIXTURES / "mic_users_devices.json").read_text(encoding="utf-8"))
     assert users[0]["input_devices"] == ["BuiltInMicrophoneDevice"]
