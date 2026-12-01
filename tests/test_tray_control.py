@@ -3076,6 +3076,56 @@ def test_v4_offer_download_failure_keeps_v3_and_tells_why(upgraded):
         state.downloads.stop()
 
 
+def _download_done(app):
+    """Событие: загрузка кончилась и подписчики, подписанные раньше (среди них
+    обработчик предложения v4), её уже разобрали."""
+    import threading
+
+    done = threading.Event()
+    app.bus.subscribe(lambda e: done.set() if e.kind in (jobs.JOB_DONE, jobs.JOB_FAILED) else None)
+    return done
+
+
+def test_v4_offer_declined_during_the_download_does_not_switch(upgraded):
+    import threading
+
+    release = threading.Event()
+    state = tray_control.TrayControl(upgraded, downloads=_downloads(upgraded, release))
+    done = _download_done(upgraded)
+    try:
+        state.answer_v4_offer({"answer": "accept"})
+        got = state.answer_v4_offer({"answer": "decline"})
+        assert got["state"] == "declined"
+        release.set()
+        assert done.wait(5)
+        cfg = settings.load().asr
+        assert (cfg.gigaam_model, cfg.v4_offer) == ("v3_e2e_rnnt", "declined")
+    finally:
+        release.set()
+        state.downloads.stop()
+
+
+def test_v4_download_does_not_override_a_model_chosen_meanwhile(upgraded, tmp_path):
+    """Пока качалась v4, в «Распознавании» выбрали другую модель GigaAM: по
+    окончании загрузки выбор пользователя остаётся."""
+    import threading
+
+    release = threading.Event()
+    state = tray_control.TrayControl(upgraded, downloads=_downloads(upgraded, release))
+    done = _download_done(upgraded)
+    try:
+        state.answer_v4_offer({"answer": "accept"})
+        _write_config(tmp_path, {**CONFIG_063, "asr": {"cpu_backend": "gigaam",
+                                                       "gigaam_model": "v3_e2e_ctc"}})
+        release.set()
+        assert done.wait(5)
+        cfg = settings.load().asr
+        assert cfg.gigaam_model == "v3_e2e_ctc" and cfg.v4_offer != "accepted"
+    finally:
+        release.set()
+        state.downloads.stop()
+
+
 def test_v4_offer_decline_is_remembered(upgraded):
     state = tray_control.TrayControl(upgraded)
     got = state.answer_v4_offer({"answer": "decline"})

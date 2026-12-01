@@ -313,6 +313,27 @@ test("частичная строка: своя на дорожку, пусто�
   expect(result.current.lines.map((l) => l.text)).toEqual(["Добрый день."]);
 });
 
+test("связь оборвалась, браузер переподключается сам: частичные строки не висят", () => {
+  const { result } = renderHook(() => useLive(ep));
+  const es = liveSources().at(-1)!;
+  act(() => es.emit("line_partial", { track: "sys", speaker: "Собеседник", text: "добрый", t: 3 }));
+  expect(result.current.partial).toHaveLength(1);
+  act(() => es.fail(false));
+  expect(liveSources()).toHaveLength(1); // новый поток не открывали
+  expect(result.current.partial).toEqual([]);
+});
+
+test("режим кончился: частичные строки убраны вместе с потоком", () => {
+  const { result, rerender } = renderHook(({ on }) => useLive(on ? ep : null), {
+    initialProps: { on: true },
+  });
+  const es = liveSources().at(-1)!;
+  act(() => es.emit("line_partial", { track: "mic", speaker: "Вы", text: "я", t: 4 }));
+  expect(result.current.partial).toHaveLength(1);
+  rerender({ on: false });
+  expect(result.current.partial).toEqual([]);
+});
+
 test("без частичного текста (окна, Whisper) частичных строк нет", () => {
   const { result } = renderHook(() => useLive(ep));
   const es = liveSources().at(-1)!;

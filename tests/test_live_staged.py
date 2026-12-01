@@ -183,6 +183,68 @@ def test_startup_backlog_is_not_skipped_even_when_long(tmp_path, monkeypatch):
         engine.stop()
 
 
+def test_failed_model_stops_queueing_attached_audio(tmp_path):
+    """Модель не загрузилась: распознавать нечем, и звук отвода больше не
+    копится в очередях окон (иначе — около 1,4 ГБ памяти за час встречи)."""
+    tap = FakeTap([{"index": 1, "name": "mic.opus", "rate": SR, "channels": 1, "pos": 0}])
+    engine, got = _attached(tmp_path, tap, Asr())
+    engine.open_source()
+    try:
+        tap.feed(1, False, 0, tone(3.0))
+        _wait(lambda: engine._tracks["mic.wav"]["buffer"]._chunks)
+        engine.abandon_asr()
+        tr = engine._tracks["mic.wav"]
+        assert not tr["buffer"]._chunks and tr["pending"] == [] and tr["pending_n"] == 0
+        tap.feed(1, False, 3 * SR * 2, tone(3.0))
+        _wait(lambda: not tap._frames)
+        time.sleep(0.3)
+        assert not engine._tracks["mic.wav"]["buffer"]._chunks
+        engine.begin()
+        assert engine._worker is None  # распознавать нечем — рабочего потока нет
+    finally:
+        tap.end()
+        engine.stop()
+    assert got == []
+
+
+def test_failed_model_detaches_capture_buffers_and_tracks_keep_writing(tmp_path, monkeypatch):
+    """Свой захват: после отказа модели дорожки пишутся дальше, а очередь
+    окна звук не получает."""
+    written = _fake_audio(monkeypatch)
+    engine = LiveEngine(tmp_path / "2026-10-01_10-00", Asr(), speaker_name="Вы",
+                        mic_device=None, output_device=None)
+    engine.open_source()
+    try:
+        mic = next(t for t in engine._capture if t.fname == "mic.wav")
+        mic.writer.write(tone(1.0))
+        assert engine._tracks["mic.wav"]["buffer"]._chunks
+        engine.abandon_asr()
+        assert not engine._tracks["mic.wav"]["buffer"]._chunks
+        before = written["mic.opus"]
+        mic.writer.write(tone(1.0))
+        assert written["mic.opus"] >= before + len(tone(1.0))  # запись идёт
+        assert not engine._tracks["mic.wav"]["buffer"]._chunks
+    finally:
+        engine.stop()
+
+
+def test_model_failing_before_the_source_opens_queues_nothing_either(tmp_path, monkeypatch):
+    """Модель отказала раньше, чем открылись устройства (грузятся одновременно):
+    дорожки, открытые после этого, в очередь окон тоже не пишут."""
+    written = _fake_audio(monkeypatch)
+    engine = LiveEngine(tmp_path / "2026-10-01_10-00", Asr(), speaker_name="Вы",
+                        mic_device=None, output_device=None)
+    engine.abandon_asr()
+    engine.open_source()
+    try:
+        mic = next(t for t in engine._capture if t.fname == "mic.wav")
+        mic.writer.write(tone(1.0))
+        assert written["mic.opus"] >= len(tone(1.0))
+        assert not engine._tracks["mic.wav"]["buffer"]._chunks
+    finally:
+        engine.stop()
+
+
 def _live_engine(tmp_path):
     engine = LiveEngine(tmp_path, Asr(), speaker_name="Вы", mic_device=None, output_device=None)
     engine._transcriber.loaded = True

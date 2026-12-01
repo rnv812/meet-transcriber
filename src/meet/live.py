@@ -38,6 +38,9 @@ CATCHUP_SIDE = "live_transcript.catchup.md"
 # между кусками проверяется пауза; догонялка читает в очередь по столько.
 STREAM_SLICE_S = 1.0
 STREAM_CATCHUP_S = 2.0
+# Отрезок потока открывается, когда VAD слышит речь; столько звука перед
+# куском с речью уходит в поток первым (первый слог не обрезается).
+STREAM_PREROLL_S = 0.3
 # Перезапись ленты не прошла (файл держит другой процесс) — повтор через
 # REWRITE_RETRY_S, дальше пауза удваивается до REWRITE_RETRY_MAX_S.
 REWRITE_RETRY_S = 1.0
@@ -328,6 +331,13 @@ class _CaptureTrack:
 _FROM_SETTINGS = object()
 
 
+def _utt_audio(utt: dict):
+    """Звук открытого отрезка потока одним массивом (один кусок — как есть)."""
+    import numpy as np
+
+    return np.concatenate(utt["parts"]) if len(utt["parts"]) > 1 else utt["parts"][0]
+
+
 class LiveEngine:
     """Движок живого режима: callback пишет дорожки и копит аудио в буферы,
     рабочий поток окнами расшифровывает и дописывает live_transcript.md.
@@ -462,6 +472,9 @@ class LiveEngine:
         self._asr_loaded = False
         self._staged = False  # стартовали через open_source(), а не start()
         self._asr_ready = False
+        # Модель распознавания не загрузилась (`abandon_asr`): звук пишется в
+        # дорожки, но в очереди окон больше не идёт.
+        self._asr_abandoned = False
         # Живой звук отстал в этом такте (в очереди дорожки больше двух окон):
         # догонялка в этот такт не идёт.
         self._live_lag = False
@@ -860,6 +873,7 @@ class LiveEngine:
         отрезки бросаем, частичные строки убираем."""
         for fname, tr in self._tracks.items():
             tr.pop("stream", None)
+            tr.pop("preroll", None)
             if tr.pop("utt", None) is not None:
                 self._partial(fname, None)
 
@@ -885,6 +899,7 @@ class LiveEngine:
                     done += self._close_utt(fname, tr, catchup)
                 skip = have - self.policy.merge_s
                 self._take(tr, skip)
+                tr.pop("preroll", None)  # звук перед речью — уже не вплотную к ней
                 self.stats["skipped_s"] += skip
                 self._log(f"живой режим: распознавание не успевает — пропущено {skip:.0f} с звука")
         while tr["pending_n"]:
@@ -892,10 +907,23 @@ class LiveEngine:
             utt = tr.get("utt")
             if utt is None:
                 if pad_only or not np.any(mono):
+                    tr.pop("preroll", None)
                     continue  # тишина между репликами: поток её не ждёт
+                audio = self._prepare(tr, mono)
+                # Кусочек звука перед этим куском (он без речи) — вперёд: первый
+                # слог, начатый в конце прошлого куска, не обрезается.
+                head = tr.pop("preroll", None)
+                if head is not None:
+                    start, audio = head[0], np.concatenate([head[1], audio])
+                if not self._speech(audio):
+                    # Шум без речи модель потока не занимает (как VAD у окон).
+                    tail = audio[-int(STREAM_PREROLL_S * WINDOW_RATE):]
+                    tr["preroll"] = (start + (len(audio) - len(tail)) / WINDOW_RATE, tail)
+                    continue
                 utt = tr["utt"] = {"start": start, "parts": [], "n": 0, "text": "",
                                    "shown": "", "at": None}
-            audio = self._prepare(tr, mono)
+            else:
+                audio = self._prepare(tr, mono)
             stream = tr.get("stream")
             if stream is None:
                 stream = tr["stream"] = self._transcriber.open_stream()
@@ -925,6 +953,11 @@ class LiveEngine:
                 self._show_partial(fname, tr["utt"])
         return done
 
+    def _speech(self, audio) -> bool:
+        """Есть ли речь в куске (дешёвый VAD распознавателя); нет VAD — есть."""
+        has_speech = getattr(self._transcriber, "has_speech", None)
+        return True if has_speech is None else bool(has_speech(audio))
+
     def _paused(self, utt: dict) -> bool:
         """Отрезок кончился паузой: тихих кадров в конце (в мере `find_pause`:
         кадры FRAME_S, тише доли медианной громкости отрезка) не меньше
@@ -935,7 +968,7 @@ class LiveEngine:
         from meet.gigaam_asr import FRAME_S, PAUSE_S, _frame_energy, _quiet_level
         from meet.live_asr import STREAM_LONG_PAUSE_S
 
-        audio = np.concatenate(utt["parts"]) if len(utt["parts"]) > 1 else utt["parts"][0]
+        audio = _utt_audio(utt)
         energy = _frame_energy(audio, WINDOW_RATE)
         if not len(energy):
             return False
@@ -947,12 +980,10 @@ class LiveEngine:
 
     def _close_utt(self, fname: str, tr: dict, catchup: bool) -> int:
         """Конец отрезка: хвост слов из потока, реплики — прежним путём окна."""
-        import numpy as np
-
         from meet.asr import drop_hallucinations
 
         utt = tr.pop("utt")
-        audio = np.concatenate(utt["parts"]) if len(utt["parts"]) > 1 else utt["parts"][0]
+        audio = _utt_audio(utt)
         started = time.perf_counter()
         try:
             segs = drop_hallucinations(tr["stream"].finish(utt["start"], audio))
@@ -1193,7 +1224,7 @@ class LiveEngine:
         """Модель загружена — рабочий поток: сначала звук, накопленный за
         загрузку (целиком, без пропуска «не успевает»), дальше — по такту."""
         with self._start_lock:
-            if self._stop.is_set() or self._worker is not None:
+            if self._stop.is_set() or self._worker is not None or self._asr_abandoned:
                 return
             with self._window_lock:
                 self._drain()
@@ -1204,6 +1235,26 @@ class LiveEngine:
             self._worker.start()
         if self._tap_connect is None:
             print(f"Живой режим идёт. Транскрипт: {self._transcript}")
+
+    def abandon_asr(self) -> None:
+        """Модель распознавания не загрузилась (поэтапный старт): `begin()`
+        не будет, и очереди окон никто не разбирает. Отцепить их — дорожки
+        пишутся дальше, а звук в памяти не копится (иначе ~1,4 ГБ в час).
+        Под `_start_lock`: источник, который ещё открывается, откроется уже
+        без очередей; под `_window_lock` — очереди дорожек."""
+        with self._start_lock:
+            self._asr_abandoned = True  # отвод больше не кладёт в буферы
+            for track in self._capture:
+                if track.writer is not None:
+                    with track.writer._lock:
+                        track.writer._buffer = None
+            with self._window_lock:
+                for tr in self._tracks.values():
+                    # Новый пустой буфер: кусок, который отвод кладёт прямо
+                    # сейчас, уходит в старый и пропадает вместе с ним.
+                    tr["buffer"] = TrackBuffer()
+                    tr["pending"] = []
+                    tr["pending_n"] = 0
 
     def _unload(self) -> None:
         if self._transcriber is not None:
@@ -1268,7 +1319,8 @@ class LiveEngine:
                 OpusWriter(self.out_dir / fname.replace(".wav", ".opus"),
                            track.channels, track.rate),
                 track.channels, track.rate, clock=self._clock,
-                buffer=self._tracks[fname]["buffer"], started=self._t0)
+                buffer=None if self._asr_abandoned else self._tracks[fname]["buffer"],
+                started=self._t0)
             self._capture.append(track)  # до открытия: сбой старта закроет и файл
             src_rate, src_ch = self._open_stream(track, dev)
             print(f"  {fname}: {dev['name']} ({src_rate} Hz, {src_ch} ch)")
@@ -1346,8 +1398,13 @@ class LiveEngine:
                 track = self._tap_tracks.get(index)
                 if track is None:
                     continue
-                buffer = self._tracks[track["key"]]["buffer"]
                 end = pos + len(data)
+                if self._asr_abandoned:
+                    # Распознавать нечем: кадры читаем (резидент не копит их
+                    # ради нас), но в очередь окон не кладём.
+                    track["next"] = max(track["next"], end)
+                    continue
+                buffer = self._tracks[track["key"]]["buffer"]
                 if pos > track["next"]:
                     gap = pos - track["next"]
                     gap -= gap % track["frame"]

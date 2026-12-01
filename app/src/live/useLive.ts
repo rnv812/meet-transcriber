@@ -294,6 +294,8 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
           chatSink.current?.onAgent(a);
         },
         onError: (gaveUp) => {
+          // Связь оборвалась: то, что произносилось, новый поток пришлёт заново.
+          setPartial([]);
           if (!gaveUp || closed) return; // браузер переподключится сам
           stream?.close();
           setError(NO_LINK);
@@ -309,6 +311,7 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
       clearTimeout(partialTimer);
       stream?.close();
       setError(null); // режим кончился — переподключаться больше некуда
+      setPartial([]);
     };
   }, [ep, active]);
 

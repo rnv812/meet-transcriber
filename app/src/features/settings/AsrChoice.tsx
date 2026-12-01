@@ -24,14 +24,13 @@ import {
   type Endpoint, type EngineState, type Model, type ModelsState, GIGAAM_PREFIX, answerV4Offer, downloadModel, isGigaam,
 } from "../../lib/api";
 import { errorText } from "../../lib/format";
-import { downloadDetail, jobFraction } from "../../lib/progress";
 import type { Job } from "../../lib/types";
 import { jobActive, useTrackedJobs, type TrackedJobs } from "../../state/useTrackedJob";
 import { Button } from "../../ui/Button";
-import { ProgressBar } from "../../ui/ProgressBar";
+import { DownloadProgress } from "../../ui/DownloadProgress";
 import { Select, type SelectOption } from "../../ui/Select";
 import { fieldClass } from "./fields";
-import { Row, Segmented, type Raw, type SetFn } from "./Section";
+import { gbText, Row, Segmented, type Raw, type SetFn } from "./Section";
 
 export type AsrDevice = "cuda" | "cpu";
 type Backend = "faster-whisper" | "gigaam";
@@ -51,8 +50,6 @@ const FOREIGN_WHISPER = "whisper";
 /** Сколько языков знает Multilingual-v2 (остальные — Whisper). */
 const MULTILINGUAL_LANGUAGES = 21;
 const isV4 = (name: string) => name.startsWith("v4_");
-/** «0,47 ГБ» — размер из каталога. */
-const gbText = (gb: number) => `${gb.toLocaleString("ru-RU")} ГБ`;
 const OTHER = "\u0000other";
 /** Ширина списка модели GigaAM в строке: под самое длинное название. */
 const SELECT_WIDTH = 260;
@@ -126,12 +123,17 @@ type V4Switch = { job: Job | null; error: string | null; busy: boolean; start: (
  * скачана — резидент переключает сразу; иначе — после загрузки. Черновик получает ту же
  * модель, чтобы «Сохранить» не вернуло прежнюю.
  */
-function useV4Switch(endpoint: Endpoint, set: SetFn, jobs: TrackedJobs, track: (job: Job) => void,
-  onModelsChanged?: () => void): V4Switch {
+function useV4Switch(endpoint: Endpoint, set: SetFn, current: string, jobs: TrackedJobs,
+  track: (job: Job) => void, onModelsChanged?: () => void): V4Switch {
   const [target, setTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const handled = useRef<string | null>(null);
+  // Модель черновика при «Скачать и перейти» и сейчас: выбрали за время
+  // загрузки другую — резидент не переключает, и черновик тоже не трогаем.
+  const from = useRef<string | null>(null);
+  const now = useRef(current);
+  now.current = current;
   const done = useCallback((model: string) => {
     set("asr", "gigaam_model", model);
     onModelsChanged?.();
@@ -141,10 +143,13 @@ function useV4Switch(endpoint: Endpoint, set: SetFn, jobs: TrackedJobs, track: (
   useEffect(() => {
     if (!target || !job || jobActive(job) || handled.current === job.id) return;
     handled.current = job.id;
-    if (job.state === "done") done(target);
-    else if (job.state === "failed") setError(job.error || "загрузка не удалась");
-  }, [target, job, done]);
+    if (job.state === "done") {
+      if (now.current === from.current) done(target);
+      else onModelsChanged?.(); // модель скачалась — каталог перечитать, выбор прежний
+    } else if (job.state === "failed") setError(job.error || "загрузка не удалась");
+  }, [target, job, done, onModelsChanged]);
   const start = (model?: string) => {
+    from.current = current;
     setBusy(true);
     setError(null);
     answerV4Offer(endpoint, "accept", model).then((got) => {
@@ -171,13 +176,7 @@ function V4Line({ name, offer, models, v4, disabled }: {
     text = "Доступна GigaAM-v4: по замерам Сбера ошибок примерно на треть меньше";
   }
   if (loading && v4.job) {
-    return (
-      <ProgressBar value={jobFraction(v4.job)} stageKey={v4.job.id} size="sm"
-        label={v4.job.state === "queued" ? "В очереди" : "Скачивается"}
-        extrapolate={v4.job.state === "running"} cap={v4.job.cap ?? 0.99}
-        detail={downloadDetail(v4.job) ?? "Окно можно закрыть — загрузка продолжится"}
-        ariaLabel="Загрузка GigaAM-v4" />
-    );
+    return <DownloadProgress job={v4.job} ariaLabel="Загрузка GigaAM-v4" />;
   }
   if (!text) return null;
   return (
@@ -360,11 +359,7 @@ function ForeignModel({ draft, set, models, endpoint, jobs, track, onModelsChang
             set("asr", "foreign_model", v);
           }} />
         {loading && job && (
-          <ProgressBar value={jobFraction(job)} stageKey={job.id} size="sm"
-            label={job.state === "queued" ? "В очереди" : "Скачивается"}
-            extrapolate={job.state === "running"} cap={job.cap ?? 0.99}
-            detail={downloadDetail(job) ?? "Окно можно закрыть — загрузка продолжится"}
-            ariaLabel={`Загрузка ${entry.title}`} />
+          <DownloadProgress job={job} ariaLabel={`Загрузка ${entry.title}`} />
         )}
         {!loading && error && (
           <p className="asr-fallback" role="alert">
@@ -405,8 +400,8 @@ export function AsrChoice({ draft, saved, set, engine, engineTried, models, help
   onModelsChanged?: () => void;
 }) {
   const [jobs, track] = useTrackedJobs(endpoint, "download-model", settledNothing);
-  const v4 = useV4Switch(endpoint, set, jobs, track, onModelsChanged);
   const asr = draft.asr ?? {};
+  const v4 = useV4Switch(endpoint, set, String(asr.gigaam_model ?? ""), jobs, track, onModelsChanged);
   const device = String(asr.device ?? "auto");
   const gpu = gpuState(engine);
   const effect = deviceInEffect(device, gpu);

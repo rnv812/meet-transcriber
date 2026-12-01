@@ -824,6 +824,10 @@ class TrayControl:
         # Предложение GigaAM-v4: какую модель v4 включить, когда докачается
         # (None — не ждём), и почему не удалась последняя загрузка.
         self._v4_switch: str | None = None
+        # Модель GigaAM, с которой начался переход: выбрали за время загрузки
+        # другую — не переключаем. Замок — ответ и конец загрузки не вперемешку.
+        self._v4_from: str | None = None
+        self._v4_lock = threading.RLock()  # события загрузки бывают и в этом же потоке
         self._v4_error: str | None = None
         self.bus.subscribe(self._on_v4_download)
         # Образец голоса владельца (мастер, настройки «Звук»): запись
@@ -3606,24 +3610,30 @@ class TrayControl:
         body = body or {}
         answer, model = body.get("answer"), body.get("model")
         if answer == "decline":
-            settings.decline_v4_offer()
+            with self._v4_lock:
+                # Отказ во время загрузки: докачанная модель ничего не переключит.
+                self._v4_switch = self._v4_from = None
+                settings.decline_v4_offer()
             self.tray.log("GigaAM-v4: предложение отклонено, расшифровки идут на прежней модели")
             return self.v4_offer()
         if answer != "accept":
             raise _bad_request("ответ — accept или decline")
         if model is not None and model not in settings.V4_MODELS:
             raise _bad_request(f"модель — одна из: {', '.join(settings.V4_MODELS)}")
-        target = settings.v4_target(settings.load().asr, model)
+        asr = settings.load().asr
+        target = settings.v4_target(asr, model)
         self._v4_error = None
         if gigaam_asr.downloaded(target):
             settings.switch_to_v4(target)
             self.tray.log(f"GigaAM-v4: расшифровки идут на {target}")
             return self.v4_offer()
-        self._v4_switch = target
+        with self._v4_lock:
+            self._v4_switch, self._v4_from = target, asr.gigaam_model
         try:
             job = self.download_model({"id": models_module.GIGAAM_PREFIX + target})
         except Exception:
-            self._v4_switch = None
+            with self._v4_lock:
+                self._v4_switch = self._v4_from = None
             raise
         # Задача — как поставлена: короткая загрузка могла уже и кончиться.
         return {**self.v4_offer(), "job": job}
@@ -3631,19 +3641,27 @@ class TrayControl:
     def _on_v4_download(self, event) -> None:
         """Загрузка модели v4 по «Скачать и перейти» кончилась: готова — модель
         переключается и предложение принято; не удалась — остаётся прежняя
-        модель, предложение ждёт, причина — в `v4_offer().error`."""
-        if event.kind not in (jobs.JOB_DONE, jobs.JOB_FAILED) or self._v4_switch is None:
+        модель, предложение ждёт, причина — в `v4_offer().error`. Переход
+        отменён («Не сейчас» во время загрузки) или в «Распознавании» за это
+        время выбрали другую модель — не переключает."""
+        if event.kind not in (jobs.JOB_DONE, jobs.JOB_FAILED):
             return
         from meet import models as models_module
 
         job = event.data.get("job") or {}
-        target = self._v4_switch
-        if job.get("kind") != jobs.DOWNLOAD_MODEL or job.get("folder") != models_module.GIGAAM_PREFIX + target:
-            return
-        self._v4_switch = None
-        if event.kind == jobs.JOB_DONE:
-            settings.switch_to_v4(target)
+        with self._v4_lock:
+            target, start = self._v4_switch, self._v4_from
+            if target is None or job.get("kind") != jobs.DOWNLOAD_MODEL \
+                    or job.get("folder") != models_module.GIGAAM_PREFIX + target:
+                return
+            self._v4_switch = self._v4_from = None
+            switched = event.kind == jobs.JOB_DONE and \
+                settings.switch_to_v4(target, only_from=start) is not None
+        if switched:
             self.tray.log(f"GigaAM-v4: скачана, расшифровки идут на {target}")
+        elif event.kind == jobs.JOB_DONE:
+            self.tray.log("GigaAM-v4: скачана, но модель распознавания за это время выбрана "
+                          "другая — оставляю её")
         elif job.get("state") != jobs.CANCELLED:
             self._v4_error = str(job.get("error") or "загрузка не удалась")
             self.tray.log("GigaAM-v4: загрузка не удалась, расшифровки идут на прежней модели")

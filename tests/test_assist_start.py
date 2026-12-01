@@ -47,6 +47,7 @@ def _staged(heavy, *, asr_gate: threading.Event | None = None, asr_error: Except
         engine.open_source = open_source
         engine.load_asr = load_asr
         engine.begin = lambda: heavy.calls.append("begin")
+        engine.abandon_asr = lambda: heavy.calls.append("abandon_asr")
         engine.load_voices = load_voices
         engine.devices_fallback = []
 
@@ -131,10 +132,44 @@ def test_model_load_error_shows_and_the_panel_keeps_working(tmp_path, monkeypatc
     seen = _record_endpoint(monkeypatch, heavy)
     _run(tmp_path, open_browser=False, port=0, endpoint_file=str(tmp_path / "live.json"))
     assert "begin" not in heavy.calls and heavy.engine.started   # звук писался, распознавать нечем
+    # Очереди окон отцеплены: звук без распознавания в памяти не копится.
+    assert "abandon_asr" in heavy.calls
     assert any(s["ready"] for s in seen)
     view = seen_state["state"].loading_view()
     assert view["asr"]["state"] == app_mod.FAILED and "faster_whisper" in view["asr"]["error"]
     assert view["agent"] == {"state": app_mod.READY}             # агент работает
+
+
+def test_catch_up_failure_is_not_reported_as_a_model_failure(tmp_path, monkeypatch, capsys):
+    """Модель загрузилась и распознавание пошло, а догонялка не собралась:
+    живая лента идёт, «распознавание не загрузилось» не пишется."""
+    from meet import live_catchup
+
+    folder = tmp_path / "rec" / "2026-10-03_09-00"
+    folder.mkdir(parents=True)
+    seen_state = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen_state))
+    _staged(heavy)
+    real_on_engine = heavy.on_engine
+
+    def on_engine(engine):
+        real_on_engine(engine)
+        engine.attach_positions = {"mic.wav": 0.0}
+        engine.catchup_progress = lambda: None
+
+    def broken_plan(*a, **kw):
+        raise OSError("дорожка не читается")
+
+    heavy.on_engine = on_engine
+    monkeypatch.setattr(live_catchup, "plan", broken_plan)
+    monkeypatch.setattr(app_mod, "_lower_priority", lambda: None)
+    _run(tmp_path, open_browser=False, port=0, attach_to=str(folder), tap_port=1,
+         tap_token="t" * 32)
+    assert "begin" in heavy.calls and "abandon_asr" not in heavy.calls
+    assert seen_state["state"].loading_view()["asr"] == {"state": app_mod.READY}
+    out = capsys.readouterr().out
+    assert "распознавание не загрузилось" not in out
+    assert "догонялка не запустилась: OSError" in out
 
 
 def test_agent_warm_up_error_shows_in_loading(tmp_path, monkeypatch):

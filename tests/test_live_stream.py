@@ -7,7 +7,9 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
+from meet import live as live_mod
 from meet import live_asr
 from meet.live import LiveEngine
 
@@ -26,6 +28,7 @@ class FakeStream:
         self.sent = 0  # сколько блоков уже отдано словами
         self.any = False  # в отрезке уже были слова: следующее — через пробел
         self.fail = fail
+        self.pushes = 0  # сколько кусков звука ушло в поток
         born.append(self)
 
     def _words(self, final: bool) -> tuple[str, list]:
@@ -46,6 +49,7 @@ class FakeStream:
         return text, words
 
     def partial(self, audio):
+        self.pushes += 1
         if self.fail:
             self.fail -= 1
             raise RuntimeError("поток сломался")
@@ -73,9 +77,9 @@ class Clock:
         return self.now
 
 
-def _stream_asr(born=None, *, fail=0, fallback=None, log=None):
+def _stream_asr(born=None, *, fail=0, fallback=None, log=None, vad=_vad):
     born = [] if born is None else born
-    asr = live_asr.GigaamStream("v4_rnnt", "cpu", model=object(), vad=_vad,
+    asr = live_asr.GigaamStream("v4_rnnt", "cpu", model=object(), vad=vad,
                                 stream_factory=lambda: FakeStream(born, fail=fail),
                                 fallback=fallback, log=(log.append if log is not None else lambda _l: None))
     asr.load()
@@ -122,6 +126,59 @@ def test_words_show_as_partial_then_one_line_at_the_pause(tmp_path):
     assert partials[-1][0] == "sys" and partials[-1][2] == ""
     text = (tmp_path / "live_transcript.md").read_text(encoding="utf-8")
     assert text.strip() == "[00:00:00] Собеседник: Добрый день"
+
+
+NOISE = 300  # шум микрофона (int16): не ноль, но и не речь
+
+
+def _speech_vad(audio, sr):
+    """VAD по кадрам 32 мс (как Silero): речь — кадр громче шума."""
+    frame = 512
+    loud = [k for k in range(0, len(audio), frame)
+            if float(np.mean(np.abs(audio[k:k + frame]))) > 0.02]
+    return [(loud[0] / sr, len(audio) / sr)] if loud else []
+
+
+def _noise(seconds: float) -> bytes:
+    return (np.zeros(int(seconds * SR), dtype=np.int16) + NOISE).tobytes()
+
+
+def test_noise_without_speech_does_not_reach_the_stream(tmp_path):
+    """Шум микрофона без речи модель потока не занимает: кусок без речи по
+    VAD отрезок не открывает."""
+    born: list = []
+    engine, clock, partials, entries = _engine(tmp_path, _stream_asr(born, vad=_speech_vad))
+    warm = len(born)  # прогрев при загрузке
+    for _ in range(40):
+        engine._tracks["mic.wav"]["buffer"].push(_noise(STEP))
+        clock.now += STEP
+        engine.step()
+    assert sum(s.pushes for s in born[warm:]) == 0
+    assert entries == [] and partials == []
+    assert engine._tracks["mic.wav"].get("utt") is None
+
+
+def test_speech_after_noise_opens_a_segment_with_the_preroll(tmp_path):
+    """Речь после шума: отрезок начинается с кусочка звука перед ней, чтобы
+    первый слог не обрезался."""
+    born: list = []
+    engine, clock, _partials, entries = _engine(tmp_path, _stream_asr(born, vad=_speech_vad))
+    warm = len(born)
+    for _ in range(8):  # 2 с шума
+        engine._tracks["mic.wav"]["buffer"].push(_noise(STEP))
+        clock.now += STEP
+        engine.step()
+    _say(engine, clock, "mic.wav", [(1.0, 1)])
+
+    stream = born[warm]
+    pre = int(live_mod.STREAM_PREROLL_S * SR)
+    assert 0 < pre <= 2 * SR
+    assert np.allclose(stream.fed[:pre], NOISE / 32768)  # первым в поток ушёл звук перед речью
+    assert np.allclose(stream.fed[pre:pre + int(STEP * SR)], 1000 / 32768)
+    utt = engine._tracks["mic.wav"]["utt"]
+    assert utt["start"] == pytest.approx(2.0 - live_mod.STREAM_PREROLL_S)  # с начала кусочка
+    _say(engine, clock, "mic.wav", [(1.0, 0)])
+    assert len(entries) == 1 and entries[0]["t"] >= round(utt["start"], 2)
 
 
 def test_partial_text_is_throttled_to_four_per_second(tmp_path):

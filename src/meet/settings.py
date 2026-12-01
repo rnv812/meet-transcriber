@@ -2472,11 +2472,16 @@ def v4_target(asr: "Asr", model: str | None = None) -> str:
     return V4_OF_V3.get(asr.gigaam_model, DEFAULT_GIGAAM_MODEL)
 
 
-def switch_to_v4(model: str | None = None, path: Path | None = None) -> "Settings":
+def switch_to_v4(model: str | None = None, path: Path | None = None, *,
+                 only_from: str | None = None) -> "Settings | None":
     """Ответ «Скачать и перейти» после загрузки: модель GigaAM — v4
-    (`v4_target`), предложение — "accepted". Готовые записи не трогает."""
+    (`v4_target`), предложение — "accepted". Готовые записи не трогает.
+    `only_from` — модель, с которой начался переход: пользователь за время
+    загрузки выбрал другую — его выбор остаётся, → None."""
     with _FILE_LOCK:
         current = load(path)
+        if only_from is not None and current.asr.gigaam_model != only_from:
+            return None
         asr = replace(current.asr, gigaam_model=v4_target(current.asr, model), v4_offer=V4_ACCEPTED)
         updated = replace(current, asr=asr)
         save(updated, path)

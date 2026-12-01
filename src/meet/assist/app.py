@@ -1105,13 +1105,23 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
         try:
             await _in_thread(clock.timed("модель распознавания загружена", engine.load_asr), "asr")
             engine.begin()
-            catch_up()
         except Exception as e:  # noqa: BLE001 — запись и агент идут и без живой ленты
+            # Распознавать нечем: очереди окон отцепить, иначе звук копится в памяти.
+            try:
+                engine.abandon_asr()
+            except Exception as gone:  # noqa: BLE001 — сбой модели важнее
+                log(f"очереди распознавания не отцеплены: {type(gone).__name__}")
             text = str(e) if isinstance(e, live_asr.ModelMissing) else f"{type(e).__name__}: {e}"
             log(f"распознавание не загрузилось: {text} — живой ленты не будет, запись идёт")
             state.set_part("asr", FAILED, text)
         else:
             state.set_part("asr", READY)
+            try:
+                catch_up()
+            except Exception as e:  # noqa: BLE001 — живая лента идёт и без начала встречи
+                # Только тип: в тексте сбоя может быть путь к записи.
+                log(f"догонялка не запустилась: {type(e).__name__} — начало встречи будет "
+                    "только в полной расшифровке, живая лента идёт")
         if voices is not None:
             await voices
 

@@ -101,6 +101,25 @@ test("после отказа у модели — «Доступна GigaAM-v4»
   expect(changed).toHaveBeenCalled();
 });
 
+test("за время загрузки v4 выбрали другую модель — по её окончании выбор не меняется", async () => {
+  h.answerV4Offer.mockResolvedValue({ state: "pending", model: "v4_ctc", size: 1, downloaded: false,
+    job: job("gigaam/v4_ctc", "running"), error: null });
+  const set = vi.fn();
+  const changed = vi.fn();
+  render(<Harness asr={{ gigaam_model: "v3_e2e_rnnt", v4_offer: "pending" }} models={catalogue()} onSet={set}
+    onModelsChanged={changed} />);
+  const combo = within(cpuRow()).getByRole("combobox", { name: "Модель GigaAM" });
+  await choose(combo, /^GigaAM-v4 CTC/);
+  await userEvent.click(within(cpuRow()).getByRole("button", { name: "Скачать и перейти" }));
+  expect(await within(cpuRow()).findByLabelText("Загрузка GigaAM-v4")).toBeInTheDocument();
+  await choose(combo, /^GigaAM v3 CTC/);
+  set.mockClear();
+  h.getJobs.mockResolvedValue({ items: [job("gigaam/v4_ctc", "done")] });
+  await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 4000 });
+  expect(set).not.toHaveBeenCalledWith("gigaam_model", "v4_ctc");
+  expect(combo).toHaveTextContent("GigaAM v3 CTC");
+});
+
 test("пока предложение ждёт ответа или принято — строки «Доступна» нет", () => {
   render(<Harness asr={{ gigaam_model: "v3_e2e_rnnt", v4_offer: "pending" }} models={catalogue()} />);
   expect(cpuRow()).not.toHaveTextContent("Доступна GigaAM-v4");
