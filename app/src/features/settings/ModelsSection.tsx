@@ -1,17 +1,21 @@
 /**
- * «Модели и анализ» (0.6.2; 0.4 — «Модели ИИ», прежде — верх раздела
- * «Ассистент»): какие модели включены и какая по умолчанию; под таблицей —
- * карточка настроек ОДНОЙ модели (`ModelCard`, 0.6.2): модели по умолчанию
- * (у «Авто» — той, что он выбрал бы сейчас, иначе первой включённой) или той,
- * что выбрана в таблице («Настроить» или щелчок по строке); поиск по
- * настройкам открывает карточку своей строки (`jump`). Затем прокси (общий),
- * блок «Анализ встречи» (`children`); в «Тонкой настройке» внизу — «Локальную
- * модель — через прокси».
+ * «Нейросеть» (0.6.5; 0.6.2 — верх «Моделей и анализа», 0.4 — «Модели ИИ»,
+ * прежде — верх раздела «Ассистент»): какие нейросети включены и какая по
+ * умолчанию; под таблицей — карточка настроек ОДНОЙ нейросети (`ModelCard`,
+ * 0.6.2): нейросети по умолчанию (у «Авто» — той, что он выбрал бы сейчас,
+ * иначе первой включённой) или той, что выбрана в таблице («Настроить» или
+ * щелчок по строке); поиск по настройкам открывает карточку своей строки
+ * (`jump`). Затем прокси (общий); в «Тонкой настройке» внизу — «Локальную
+ * нейросеть — через прокси». Анализ встречи и остальная работа после неё —
+ * раздел «После встречи» (`AnalysisSection`).
  *
- * «Модели» (0.3.4): включённые модели (`llm.enabled`) можно выбрать у действий
+ * Слова (0.6.5): провайдер (Claude Code, Codex, OpenCode, Antigravity CLI,
+ * локальная) в подписях — «нейросеть»; «модель» — только модель внутри неё.
+ *
+ * «Нейросети» (0.3.4): включённые (`llm.enabled`) можно выбрать у действий
  * карточки — «Переанализировать», «Итоги», «Улучшить расшифровку», «Предложить
- * название»; модель по умолчанию (`llm.provider`, «Авто» — первая готовая из
- * включённых) делает всю автоматическую работу. У каждой включённой — куда
+ * название»; нейросеть по умолчанию (`llm.provider`, «Авто» — первая готовая
+ * из включённых) делает всю автоматическую работу. У каждой включённой — куда
  * уходит текст встречи.
  *
  * Сведения о провайдерах (`GET /assistant`) — не черновик: что найдено на
@@ -21,15 +25,15 @@
  * по сохранённым настройкам — до полутора минут.
  *
  * Сверху (0.6.2) — «Как сейчас настроено» по сохранённым настройкам и
- * «Подобрать под этот компьютер» (`modelsFit`): включённые модели, чьей
+ * «Подобрать под этот компьютер» (`modelsFit`): включённые нейросети, чьей
  * программы на этом компьютере нет (Claude Code, Codex, OpenCode, Antigravity CLI — «не
- * найден»), выключаются. Ничего не включается и модель по умолчанию не
- * меняется: текст встречи не уходит новой модели и новый автоматический
- * вызов не появляется без решения человека. Локальная модель не
+ * найден»), выключаются. Ничего не включается и нейросеть по умолчанию не
+ * меняется: текст встречи не уходит новой нейросети и новый автоматический
+ * вызов не появляется без решения человека. Локальная нейросеть не
  * выключается: её сервер может быть просто не запущен.
  */
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { type Endpoint, checkProvider, getAssistant } from "../../lib/api";
 import { errorText } from "../../lib/format";
 import { openUrl } from "../../lib/shell";
@@ -38,7 +42,9 @@ import { Button } from "../../ui/Button";
 import { HelpTip, TipLine } from "../../ui/HelpTip";
 import { Tip } from "../../ui/Tip";
 import { fieldClass } from "./fields";
-import { FineTuning, FitPanel, NowLine, Radio, Row, SettingsCard, type FitPlan, type NowPart, type Raw, type SetFn } from "./Section";
+import {
+  FineTuning, FitPanel, NowLine, Radio, Row, SeeAlso, SettingsCard, type FitPlan, type NowPart, type Raw, type SetFn,
+} from "./Section";
 import { LocalViaProxyRow } from "./LocalModelRows";
 import { ModelCard, agyModelError, cardOfLabel, codexModelError, opencodeModelError } from "./ModelCard";
 import { ProviderTip } from "./tips";
@@ -104,7 +110,7 @@ export {
   OPENCODE_MODEL_LABEL, agyModelError, codexModelError, opencodeModelError,
 } from "./ModelCard";
 
-const PROXY_LABEL = "Прокси для подключения к моделям";
+export const PROXY_LABEL = "Прокси для подключения к нейросетям";
 const PROXY_HELP = "Claude Code, Codex, OpenCode и Antigravity CLI сами не используют системный прокси Windows — приложение передаёт его им. "
   + "Прокси нужен, если доступ к сервисам идёт через VPN или прокси-сервер.";
 const PROXY_SCHEMES = ["http", "https", "socks5", "socks5h"];
@@ -149,8 +155,8 @@ export const RECHECK_MS = 1500;
 export const RECHECK_TRIES = 20;
 
 /** Как у резидента (`settings.SOCKS_LOCAL_ERROR`): urllib не умеет SOCKS. */
-export const SOCKS_LOCAL_ERROR = "SOCKS-прокси для локальной модели не поддерживается — укажите HTTP-прокси "
-  + "или выключите «Локальную модель — через прокси»";
+export const SOCKS_LOCAL_ERROR = "SOCKS-прокси для локальной нейросети не поддерживается — укажите HTTP-прокси "
+  + "или выключите «Локальную нейросеть — через прокси»";
 
 /** Локальная модель «через прокси» с SOCKS-адресом — не сохранить (текст), иначе null. */
 export function socksLocalError(llm: Record<string, unknown> | undefined): string | null {
@@ -176,21 +182,21 @@ export function modelsChangesInvalid(changes: Raw, draft?: Raw): boolean {
       && socksLocalError(draft?.llm ?? changes.llm) !== null);
 }
 
-/** Подпись «Авто» в таблице моделей; порядок выбора — подсказкой (AUTO_ORDER). */
+/** Подпись «Авто» в таблице нейросетей; порядок выбора — подсказкой (AUTO_ORDER). */
 export const AUTO_SHORT = "первая готовая из включённых";
 /** Порядок выбора «Авто» (llm.resolve). */
 export const AUTO_ORDER = "первый готовый из включённых: Claude Code → Codex → локальная (OpenCode и Antigravity CLI — только явным выбором)";
 
 const titleOf = (name: string) => PROVIDERS.find((p) => p.value === name)?.label ?? name;
-/** Название модели для строк «Как сейчас» (и в «Ассистенте»). */
+/** Название нейросети для строк «Как сейчас» (и в «Ассистенте»). */
 export const providerTitle = titleOf;
 
-/** Модели, у которых резидент ищет программу на машине (`available[…].found`). */
+/** Нейросети, у которых резидент ищет программу на машине (`available[…].found`). */
 const PROGRAMS = [CLAUDE, CODEX, OPENCODE, AGY];
 
 /**
- * Подбор под компьютер: выключить включённые модели, чьей программы на
- * машине нет. Модель по умолчанию остаётся, у «Авто» — хотя бы одна своя.
+ * Подбор под компьютер: выключить включённые нейросети, чьей программы на
+ * машине нет. Нейросеть по умолчанию остаётся, у «Авто» — хотя бы одна своя.
  */
 export function modelsFit(llm: Record<string, unknown> | undefined, info: AssistantInfo): { plan: FitPlan; enabled: string[] } {
   const chosen = String(llm?.provider ?? "auto");
@@ -203,33 +209,32 @@ export function modelsFit(llm: Record<string, unknown> | undefined, info: Assist
   return {
     enabled: enabled.filter((p) => !missing.includes(p)),
     plan: {
-      title: `${found.length > 0 ? `На этом компьютере найдены: ${found.join(", ")}` : "На этом компьютере не найдено ни одной программы моделей"}. `
-        + "Подбор выключает модели, которых здесь нет, и ничего не включает",
+      title: `${found.length > 0 ? `На этом компьютере найдены: ${found.join(", ")}` : "На этом компьютере не найдено ни одной программы нейросетей"}. `
+        + "Подбор выключает нейросети, которых здесь нет, и ничего не включает",
       changes: missing.map((p) => `Выключить ${titleOf(p)} — не найден на этом компьютере`),
       downloads: [],
     },
   };
 }
 
-/** «Как сейчас» по сохранённым настройкам: модель по умолчанию, включённые, анализ после расшифровки. */
+/** Подпись таблицы нейросетей (строка индекса поиска и ссылок «Как сейчас»). */
+export const PROVIDERS_LABEL = "Нейросети";
+
+/** «Как сейчас» по сохранённым настройкам: нейросеть по умолчанию и включённые. */
 export function modelsNow(saved: Raw, info: AssistantInfo | null): NowPart[] {
   const provider = String(saved.llm?.provider ?? "auto");
   const now = info?.setting === "auto" && info.provider ? ` (сейчас ${titleOf(info.provider)})` : "";
   const enabled = enabledOf(saved.llm).map(titleOf);
   return [
-    { text: `по умолчанию — ${provider === "auto" ? `Авто${now}` : titleOf(provider)}`, to: "Модели" },
-    { text: enabled.length > 0 ? `включены: ${enabled.join(", ")}` : "ни одна не включена", to: "Модели" },
-    {
-      text: saved.analysis?.auto !== false ? "анализ после расшифровки" : "без анализа после расшифровки",
-      to: "Анализировать встречу после расшифровки",
-    },
+    { text: `по умолчанию — ${provider === "auto" ? `Авто${now}` : titleOf(provider)}`, to: PROVIDERS_LABEL },
+    { text: enabled.length > 0 ? `включены: ${enabled.join(", ")}` : "ни одна не включена", to: PROVIDERS_LABEL },
   ];
 }
 
 type Check = { busy: boolean; ok?: boolean; text?: string };
 
 /**
- * Состояние модели бейджем DS: итог «Проверить», если был, иначе что видит
+ * Состояние нейросети бейджем DS: итог «Проверить», если был, иначе что видит
  * резидент — найден ли CLI (путь — в подсказке), отвечает ли локальный сервер,
  * кого сейчас выбирает «Авто». Сведений ещё нет — пусто.
  */
@@ -287,14 +292,14 @@ export function useAssistantInfo(endpoint: Endpoint, saved: Raw, tick = 0) {
   return { info, infoError };
 }
 
-/** Модель по умолчанию, которая ответит сейчас (null — неизвестно): для пометок «Ассистента». */
+/** Нейросеть по умолчанию, которая ответит сейчас (null — неизвестно): для пометок «Ассистента». */
 export function currentProvider(info: AssistantInfo | null, draft: Raw): string | null {
   const chosen = String(draft.llm?.provider ?? "auto");
   return info?.provider ?? (chosen === "auto" ? null : chosen);
 }
 
 /**
- * Чья карточка настроек под таблицей без выбора в таблице: модель по умолчанию;
+ * Чья карточка настроек под таблицей без выбора в таблице: нейросеть по умолчанию;
  * у «Авто» — та, что он выбрал бы сейчас (`info.provider`), иначе первая
  * включённая.
  */
@@ -309,12 +314,12 @@ export function defaultCard(llm: Record<string, unknown> | undefined, info: Assi
 /** Щелчок по строке таблицы — не по её переключателям, кнопкам и ссылкам. */
 const ROW_CONTROLS = "button, input, a, [role=switch], [role=radio]";
 
-export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
+export function ModelsSection({ draft, saved, set, endpoint, jump, onOpenAfter }: {
   draft: Raw; saved: Raw; set: SetFn; endpoint: Endpoint;
-  /** Поиск по настройкам ведёт к строке (подпись, номер просьбы): открыть карточку её модели. */
+  /** Поиск по настройкам ведёт к строке (подпись, номер просьбы): открыть карточку её нейросети. */
   jump?: { label: string; tick: number } | null;
-  /** Блоки раздела перед «Тонкой настройкой» (анализ встречи). */
-  children?: ReactNode;
+  /** Перейти в «После встречи» (анализ, разметка, название); без него ссылки нет. */
+  onOpenAfter?: () => void;
 }) {
   const [checks, setChecks] = useState<Record<string, Check>>({});
   const [tick, setTick] = useState(0);
@@ -341,9 +346,9 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
   const llm = (k: string) => draft.llm?.[k];
   const chosen = String(llm("provider") ?? "auto");
   const enabled = enabledOf(draft.llm);
-  // Карточка какой модели открыта: выбранная в таблице, иначе — по умолчанию (`defaultCard`).
+  // Карточка какой нейросети открыта: выбранная в таблице, иначе — по умолчанию (`defaultCard`).
   const [picked, setPicked] = useState<string | null>(null);
-  // Поиск ведёт к строке карточки другой модели — открыть её (состояние по ходу рендера:
+  // Поиск ведёт к строке карточки другой нейросети — открыть её (состояние по ходу рендера:
   // строка появляется в том же кадре, и поиск находит её сразу).
   const [seenJump, setSeenJump] = useState(0);
   if (jump && jump.tick !== seenJump) {
@@ -356,25 +361,25 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
   /**
    * «Авто» выбирает только из своих включённых (Claude Code, Codex, локальная):
    * ни одной не включено — сначала включить, само оно никого не включает
-   * (текст встречи не должен сам уйти облачной модели). null — выбрать можно.
+   * (текст встречи не должен сам уйти облачной нейросети). null — выбрать можно.
    */
   const autoBlocked = enabled.some((p) => AUTO_CANDIDATES.includes(p)) ? null
-    : "Включите Claude Code, Codex или локальную модель — из них выбирает «Авто»";
-  /** Модель по умолчанию — она же включена. */
+    : "Включите Claude Code, Codex или локальную нейросеть — из них выбирает «Авто»";
+  /** Нейросеть по умолчанию — она же включена. */
   const makeDefault = (name: string) => {
     set("llm", "provider", name);
-    setPicked(null);          // карточка — новой модели по умолчанию
+    setPicked(null);          // карточка — новой нейросети по умолчанию
     if (name !== "auto" && !on(name)) set("llm", "enabled", CONCRETE.filter((p) => p === name || on(p)));
   };
   /**
-   * Почему флажок «включена» нельзя снять (null — можно): модель по умолчанию
-   * включена всегда, а у «Авто» должна остаться хоть одна своя модель.
+   * Почему флажок «включена» нельзя снять (null — можно): нейросеть по умолчанию
+   * включена всегда, а у «Авто» должна остаться хоть одна своя нейросеть.
    */
   const locked = (name: string): string | null => {
-    if (chosen === name) return "Модель по умолчанию включена всегда";
+    if (chosen === name) return "Нейросеть по умолчанию включена всегда";
     if (chosen === "auto" && on(name) && AUTO_CANDIDATES.includes(name)
         && enabled.filter((p) => AUTO_CANDIDATES.includes(p)).length === 1) {
-      return "Последняя модель для «Авто»: включите другую, прежде чем выключать эту";
+      return "Последняя нейросеть для «Авто»: включите другую, прежде чем выключать эту";
     }
     return null;
   };
@@ -393,7 +398,7 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
     if (name === "auto" || (e.target instanceof Element && e.target.closest(ROW_CONTROLS))) return;
     setPicked(name);
   };
-  const cardNote = shown === chosen ? "Модель по умолчанию"
+  const cardNote = shown === chosen ? "Нейросеть по умолчанию"
     : chosen === "auto" && shown === defaultCard(draft.llm, info) ? "Её сейчас выбирает «Авто»"
       : `Выбрана в таблице; по умолчанию — ${chosen === "auto" ? "Авто" : titleOf(chosen)}`;
 
@@ -401,18 +406,24 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
   return (
     <>
       <NowLine parts={modelsNow(saved, info)} />
-      <SettingsCard title="Провайдеры">
+      {onOpenAfter && (
+        <SeeAlso head>
+          Анализ, итоги и название встречи — в разделе{" "}
+          <Button variant="link" onClick={onOpenAfter}>«После встречи»</Button>.
+        </SeeAlso>
+      )}
+      <SettingsCard title="Какой нейросетью пользоваться">
         <FitPanel state={info ? "ready" : infoError ? "unavailable" : "loading"} plan={fit?.plan ?? null}
           onApply={() => { if (fit) set("llm", "enabled", fit.enabled); }} />
-        <Row label="Модели"
-          hint="Включённые можно выбрать у действий карточки. Модель по умолчанию готовит анализ, итоги и названия автоматически и ведёт живого ассистента"
+        <Row label={PROVIDERS_LABEL}
+          hint="Включённые можно выбрать у действий карточки. Нейросеть по умолчанию готовит анализ, итоги и названия автоматически и ведёт живого ассистента"
           help={<ProviderTip />} stack>
-          {/* Таблица: модель · по умолчанию (радио одной группы по name) · включена · состояние · проверка. */}
+          {/* Таблица: нейросеть, по умолчанию (радио одной группы по name), включена, состояние, проверка. */}
           <div className="scroll-x mtable-wrap">
-            <table className="tbl mtable" aria-label="Модели">
+            <table className="tbl mtable" aria-label={PROVIDERS_LABEL}>
               <thead>
                 <tr>
-                  <th scope="col">Модель</th>
+                  <th scope="col">Нейросеть</th>
                   <th scope="col" className="mtable__c">По умолчанию</th>
                   <th scope="col" className="mtable__c">Включена</th>
                   <th scope="col"><span className="sr-only">Проверка</span></th>
@@ -454,7 +465,7 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
                         )}
                       </td>
                       <td className="mtable__c">
-                        <Tip content={(!concrete && autoBlocked) || "Модель по умолчанию: вся автоматическая работа"}>
+                        <Tip content={(!concrete && autoBlocked) || "Нейросеть по умолчанию: вся автоматическая работа"}>
                           <input type="radio" className="rd" name="llm-provider" aria-label={p.label}
                             checked={chosen === p.value}
                             disabled={!concrete && autoBlocked !== null && chosen !== "auto"}
@@ -489,7 +500,7 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
               </tbody>
             </table>
           </div>
-          {infoError && <span className="error mtable__foot">Сведения о провайдерах недоступны: {infoError}</span>}
+          {infoError && <span className="error mtable__foot">Сведения о нейросетях недоступны: {infoError}</span>}
           {llmDirty && <span className="muted mtable__foot">Проверяются сохранённые настройки — сначала сохраните изменения</span>}
         </Row>
       </SettingsCard>
@@ -519,7 +530,6 @@ export function ModelsSection({ draft, saved, set, endpoint, jump, children }: {
           )}
         </Radio>
       </SettingsCard>
-      {children}
       <FineTuning>
         <LocalViaProxyRow value={llm("local_via_proxy") === true} set={set} disabled={!on(LOCAL)} />
       </FineTuning>

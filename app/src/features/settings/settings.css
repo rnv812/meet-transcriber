@@ -226,7 +226,7 @@
 .hotwords__counter { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .hotwords__counter--over { color: var(--danger); font-weight: 600; }
 
-/* «Модели ИИ»: таблица провайдеров (Aurora .tbl, строка --row 56 px). Первый и последний
+/* «Нейросеть»: таблица нейросетей (Aurora .tbl, строка --row 56 px). Первый и последний
    столбцы — без внешних отступов: левый край совпадает с подписями строк карточки. */
 .mtable-wrap { width: 100%; }
 .mtable th { padding: 0 var(--s-3) var(--s-2); position: static; background: none; white-space: nowrap; }

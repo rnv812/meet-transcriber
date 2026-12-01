@@ -31,6 +31,9 @@ test("keys: согласия, история, пути, категории и с
   ]) expect(all).not.toContain(key);
   expect(all.every((k) => /^[a-z_]+\.[a-z_]+$/.test(k))).toBe(true);
   expect(sectionKeys("categories")).toEqual([]);
-  expect(sectionKeys("models")).toEqual(expect.arrayContaining(["analysis.types", "transcript_view.types", "llm.model"]));
+  expect(sectionKeys("ai")).toEqual(expect.arrayContaining(["llm.model", "llm.proxy", "llm.codex_effort"]));
+  expect(sectionKeys("ai").filter((k) => /^(analysis|transcript_view|assistant)\./.test(k))).toEqual([]);
+  expect(sectionKeys("after")).toEqual(expect.arrayContaining(["analysis.types", "transcript_view.types", "assistant.auto_title"]));
+  expect(sectionKeys("after").filter((k) => k.startsWith("llm."))).toEqual([]);
   expect(new Set(sectionKeys("asr")).size).toBe(sectionKeys("asr").length);
 });

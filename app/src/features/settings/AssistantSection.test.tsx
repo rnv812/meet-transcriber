@@ -79,16 +79,16 @@ const CODEX_LIST: CliModels = {
   ],
 };
 
-/** «Модели и анализ» (0.6.2; 0.4 — «Модели ИИ»): провайдеры, модели Claude Code и OpenCode, локальная модель, прокси. */
-const open = () => render(<SettingsPane endpoint={ep} recordingsDir={null} initial="models" />);
+/** «Нейросеть» (0.6.5; 0.6.2 — «Модели и анализ»): нейросети, модели Claude Code и OpenCode, локальная, прокси. */
+const open = () => render(<SettingsPane endpoint={ep} recordingsDir={null} initial="ai" />);
 /** «Ассистент» (0.4): участник встречи, база знаний, живая расшифровка. */
 const openAssistant = () => render(<SettingsPane endpoint={ep} recordingsDir={null} initial="assistant" />);
-/** Строка модели в таблице «Модели» (0.4: таблица вместо групп). */
+/** Строка нейросети в таблице «Нейросети» (0.4: таблица вместо групп). */
 const option = (name: string) => screen.getByRole("row", { name });
 
-test("раздел «Модели и анализ» есть в меню и открывается по initial", async () => {
+test("раздел «Нейросеть» есть в меню и открывается по initial", async () => {
   open();
-  expect(screen.getByRole("button", { name: "Модели и анализ" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Нейросеть" })).toHaveAttribute("aria-current", "page");
   expect(await screen.findByRole("radio", { name: "Авто" })).toBeChecked();
 });
 
@@ -106,12 +106,12 @@ test("статусы провайдеров — из getAssistant().available: �
   expect(within(option("Авто")).getByText("сейчас: Claude Code")).toHaveClass("badge", "badge--info");
 });
 
-test("«Модели» — таблица DS: радио «по умолчанию» .rd, «включена» — переключатель", async () => {
+test("«Нейросети» — таблица DS: радио «по умолчанию» .rd, «включена» — переключатель", async () => {
   open();
-  const table = await screen.findByRole("table", { name: "Модели" });
+  const table = await screen.findByRole("table", { name: "Нейросети" });
   expect(table).toHaveClass("tbl");
   expect(within(table).getAllByRole("columnheader").map((h) => h.textContent))
-    .toEqual(["Модель", "По умолчанию", "Включена", "Проверка"]);
+    .toEqual(["Нейросеть", "По умолчанию", "Включена", "Проверка"]);
   for (const radio of within(table).getAllByRole("radio")) expect(radio).toHaveClass("rd");
   expect(within(option("Codex")).getByRole("switch", { name: "Включить: Codex" })).toHaveClass("switch");
   expect(within(table).queryByRole("checkbox")).toBeNull();
@@ -188,9 +188,9 @@ test("ошибка запроса проверки — текстом, без «
 test("выбор «Локальная» — поля адреса и модели, предупреждение; сохранение перечитывает getAssistant", async () => {
   open();
   await screen.findByText("сейчас: Claude Code");
-  expect(screen.queryByText("Локальная модель не использует базу знаний.")).toBeNull();
+  expect(screen.queryByText("Локальная нейросеть не использует базу знаний.")).toBeNull();
   await userEvent.click(screen.getByRole("radio", { name: "Локальная (LM Studio / Ollama)" }));
-  expect(screen.getByText("Локальная модель не использует базу знаний.")).toBeInTheDocument();
+  expect(screen.getByText("Локальная нейросеть не использует базу знаний.")).toBeInTheDocument();
   expect(screen.getByLabelText("Адрес сервера")).toHaveValue("http://127.0.0.1:1234/v1");
   await userEvent.type(screen.getByRole("textbox", { name: "Имя модели" }), "qwen3");
   await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
@@ -311,7 +311,7 @@ test("«не найден — установите»: ссылка открыв�
   expect(shell.openUrl).toHaveBeenCalledWith("https://github.com/openai/codex");
 });
 
-const proxyGroup = () => screen.getByRole("radiogroup", { name: "Прокси для подключения к моделям" });
+const proxyGroup = () => screen.getByRole("radiogroup", { name: "Прокси для подключения к нейросетям" });
 
 test("прокси: «Как в системе» подписан адресом из getAssistant().proxy", async () => {
   vi.mocked(api.getAssistant).mockResolvedValue({
@@ -457,7 +457,7 @@ test("модель Claude Code: правка уходит в llm.model; под �
   await userEvent.click(screen.getByRole("radio", { name: "Codex" }));
   expect(screen.queryByRole("textbox", { name: "Модель Claude Code" })).toBeNull();
   expect(screen.getByRole("textbox", { name: "Модель Codex" })).toBeInTheDocument();
-  expect(screen.getByText("Модель по умолчанию")).toBeInTheDocument();
+  expect(screen.getByText("Нейросеть по умолчанию")).toBeInTheDocument();
   // «Настроить» у строки — карточка этой модели, выбранная строка отмечена.
   await userEvent.click(screen.getByRole("button", { name: "Настроить: Claude Code" }));
   expect(screen.getByRole("textbox", { name: "Модель Claude Code" })).toBeInTheDocument();
@@ -659,7 +659,7 @@ test("0.6.2: чья карточка без выбора в таблице; ст
   expect(defaultCard(undefined, null)).toBe("claude-code");
   expect(cardOfLabel("Уровень рассуждений Antigravity CLI")).toBe("agy");
   expect(cardOfLabel("Адрес сервера")).toBe("openai-compatible");
-  expect(cardOfLabel("Прокси для подключения к моделям")).toBeNull();
+  expect(cardOfLabel("Прокси для подключения к нейросетям")).toBeNull();
   expect(codexModelError("")).toBeNull();
   expect(codexModelError("gpt-6.1-terra")).toBeNull();
   expect(codexModelError("gpt 6")).toMatch(/недопустимые символы/);
@@ -721,7 +721,7 @@ test("у «Авто» нельзя выключить последнюю его 
   open();
   const claude = await screen.findByRole("switch", { name: "Включить: Claude Code" });
   expect(claude).toBeDisabled();
-  expect(claude).toHaveAccessibleDescription(/Последняя модель для «Авто»/);
+  expect(claude).toHaveAccessibleDescription(/Последняя нейросеть для «Авто»/);
   // Включили другую — первую уже можно выключить.
   await userEvent.click(screen.getByRole("switch", { name: "Включить: Codex" }));
   expect(claude).toBeEnabled();
@@ -736,7 +736,7 @@ test("«Авто» без своих моделей не выбрать — сн
   open();
   const auto = await screen.findByRole("radio", { name: "Авто" });
   expect(auto).toBeDisabled();
-  expect(within(option("Авто")).getByText(/Включите Claude Code, Codex или локальную модель/)).toBeInTheDocument();
+  expect(within(option("Авто")).getByText(/Включите Claude Code, Codex или локальную нейросеть/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("switch", { name: "Включить: Codex" }));
   expect(auto).toBeEnabled();
   await userEvent.click(auto);

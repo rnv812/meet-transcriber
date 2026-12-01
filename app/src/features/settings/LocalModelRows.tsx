@@ -1,5 +1,5 @@
 /**
- * Локальная модель в «Ассистенте»: адрес OpenAI-совместимого сервера и имя
+ * Локальная нейросеть в «Нейросети»: адрес OpenAI-совместимого сервера и имя
  * модели. Модели сервера ищет резидент (`POST /assistant/local-models`): при
  * открытии, после правки адреса (с паузой на ввод) и по «Найти модели» — по
  * адресу из черновика, ещё не сохранённому. Найденные — список, из него
@@ -55,7 +55,7 @@ type Found = { busy: boolean; result?: LocalModels; error?: string };
 
 export function LocalModelRows({ baseUrl, model, set, endpoint, viaProxy = false }: {
   baseUrl: string; model: string; set: SetFn; endpoint: Endpoint;
-  /** «Локальную модель — через прокси» (`llm.local_via_proxy`), из черновика. */
+  /** «Локальную нейросеть — через прокси» (`llm.local_via_proxy`), из черновика. */
   viaProxy?: boolean;
 }) {
   const [found, setFound] = useState<Found>({ busy: false });
@@ -142,13 +142,13 @@ export function LocalModelRows({ baseUrl, model, set, endpoint, viaProxy = false
 }
 
 /**
- * «Локальную модель — через прокси» (`llm.local_via_proxy`) — «Тонкая настройка»
- * раздела «Модели ИИ». Без включённой локальной модели — недоступно, с причиной.
+ * «Локальную нейросеть — через прокси» (`llm.local_via_proxy`) — «Тонкая настройка»
+ * раздела «Нейросеть». Без включённой локальной нейросети — недоступно, с причиной.
  */
 export function LocalViaProxyRow({ value, set, disabled = false }: { value: boolean; set: SetFn; disabled?: boolean }) {
   return (
-    <Switch label="Локальную модель — через прокси" disabled={disabled} value={value}
-      hint={disabled ? "Включите локальную модель в «Провайдерах», чтобы выбрать"
+    <Switch label="Локальную нейросеть — через прокси" disabled={disabled} value={value}
+      hint={disabled ? "Включите локальную нейросеть в таблице нейросетей, чтобы выбрать"
         : "Обычно сервер модели в своей сети и прокси не нужен. Включите, если он доступен только через прокси"}
       onChange={(v) => set("llm", "local_via_proxy", v)} />
   );

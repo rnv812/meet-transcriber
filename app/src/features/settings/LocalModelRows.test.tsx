@@ -50,7 +50,7 @@ beforeEach(() => {
   vi.mocked(api.listLocalModels).mockResolvedValue(found("qwen3:8b", "gemma3:4b"));
 });
 
-const open = () => render(<SettingsPane endpoint={ep} recordingsDir={null} initial="models" />);
+const open = () => render(<SettingsPane endpoint={ep} recordingsDir={null} initial="ai" />);
 const picker = () => screen.findByRole("combobox", { name: "Модели на сервере" });
 
 test("модели сервера ищутся сразу и выбираются из списка в поле имени", async () => {
@@ -153,11 +153,11 @@ test("Ollama: «llama3.2» — это «llama3.2:latest» из списка, а 
   expect(sameModel("qwen3:8b", "qwen3")).toBe(false);
 });
 
-test("«Локальную модель — через прокси»: по умолчанию выключено; включить — новый поиск через прокси и сохранение", async () => {
+test("«Локальную нейросеть — через прокси»: по умолчанию выключено; включить — новый поиск через прокси и сохранение", async () => {
   open();
   await picker();
   await userEvent.click(screen.getByRole("button", { name: "Тонкая настройка" }));
-  const box = screen.getByRole("switch", { name: "Локальную модель — через прокси" });
+  const box = screen.getByRole("switch", { name: "Локальную нейросеть — через прокси" });
   expect(box).not.toBeChecked();
   await userEvent.click(box);
   await waitFor(() => expect(api.listLocalModels).toHaveBeenLastCalledWith(ep, URL1, null, true), { timeout: 3000 });
@@ -183,7 +183,7 @@ test("«через прокси» с SOCKS-адресом — понятное �
   await picker();
   expect(screen.queryByRole("alert")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Тонкая настройка" }));
-  await userEvent.click(screen.getByRole("switch", { name: "Локальную модель — через прокси" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("SOCKS-прокси для локальной модели не поддерживается");
+  await userEvent.click(screen.getByRole("switch", { name: "Локальную нейросеть — через прокси" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("SOCKS-прокси для локальной нейросети не поддерживается");
   expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
 });

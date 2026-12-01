@@ -94,8 +94,8 @@ pub const KB_EXPORT_FAILED: &str = "Не удалось выгрузить вс�
 /// (`/state.permissions_missing`); текст — от резидента, запись не трогаем.
 pub const PERMISSIONS_MISSING: &str = "Нет разрешений macOS";
 /// Раздел настроек, куда ведёт отказ `/live/start` без провайдера (409):
-/// «Модели ИИ» — там подключают Claude Code, Codex или OpenCode.
-pub const MODELS_SECTION: &str = "models";
+/// «Нейросеть» — там подключают Claude Code, Codex или OpenCode.
+pub const MODELS_SECTION: &str = "ai";
 /// Что проходит при `ui.notifications = "important"`: ошибки и автоматический
 /// старт записи (спека: «важное — ошибки и автостарт»).
 const IMPORTANT: &[&str] = &[
@@ -4054,8 +4054,8 @@ mod tests {
             "Идёт обычная запись — сначала остановите её"
         );
         assert!(!needs_provider(Action::LiveStart, None));
-        // Подключение провайдера — в разделе «Модели ИИ», не «Ассистент».
-        assert_eq!(MODELS_SECTION, "models");
+        // Подключение нейросети — в разделе «Нейросеть», не «Ассистент».
+        assert_eq!(MODELS_SECTION, "ai");
     }
 
     #[test]

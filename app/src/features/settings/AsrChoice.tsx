@@ -244,7 +244,7 @@ export function AsrChoice({ draft, saved, set, engine, engineTried, models, help
         GigaAM понимает только русский, зато распознаёт в несколько раз быстрее. Whisper понимает и другие языки,
         точнее пишет английские термины и учитывает список терминов распознавания.
         {onOpenEngine && <>{" "}Скачать и удалить модели можно ниже, в блоке{" "}
-          <Button variant="link" onClick={onOpenEngine}>«Модели распознавания»</Button>.</>}
+          <Button variant="link" onClick={onOpenEngine}>«Модели речи на компьютере»</Button>.</>}
       </p>
       {(["cuda", "cpu"] as const).map((d) => (
         <DeviceRow key={d} device={d} draft={draft} set={set} models={models} gpu={gpu} active={effect === d}

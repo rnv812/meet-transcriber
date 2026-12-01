@@ -63,7 +63,7 @@ const CASES: [string, (s: typeof screen) => HTMLElement[]][] = [
     s.getByRole("checkbox", { name: /Только если в заголовке окна сайт звонка/ }),
     s.getByRole("list", { name: "Сайты звонков" }),
   ]],
-  ["models", (s) => [s.getByRole("switch", { name: "Локальную модель — через прокси" })]],
+  ["ai", (s) => [s.getByRole("switch", { name: "Локальную нейросеть — через прокси" })]],
   ["assistant", (s) => [
     s.getByLabelText("Окно живой расшифровки, с"),
     s.getByRole("switch", { name: "Не отвлекать по умолчанию" }),
@@ -86,14 +86,14 @@ test.each(CASES)("«%s»: внизу раздела — свёрнутая «Т�
   for (const el of rows(screen)) expect(el).toBeInTheDocument();
 });
 
-test("основные строки остаются на виду: «Звонки в браузере», «Язык речи», «Модели», «Маркер видеокарты»", async () => {
+test("основные строки остаются на виду: «Звонки в браузере», «Язык речи», «Нейросети», «Маркер видеокарты»", async () => {
   render(<SettingsPane endpoint={ep} recordingsDir={null} initial="auto" />);
   const browsers = await screen.findByRole("group", { name: "Звонки в браузере" });
   expect(within(browsers).getByRole("checkbox", { name: "Google Chrome" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Распознавание" }));
   expect(await screen.findByLabelText("Язык речи")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Модели и анализ" }));
-  expect(await screen.findByRole("table", { name: "Модели" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Нейросеть" }));
+  expect(await screen.findByRole("table", { name: "Нейросети" })).toBeInTheDocument();
   // Под таблицей — карточка одной модели (0.6.2): по умолчанию Claude Code, локальная — по «Настроить».
   expect(screen.getByRole("textbox", { name: "Модель Claude Code" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Настроить: Локальная (LM Studio / Ollama)" }));
@@ -112,12 +112,12 @@ test("«Ассистент», участник выключен: прежний 
   expect(screen.getByLabelText("Сколько подсказок держать")).toBeInTheDocument();
 });
 
-test("«Локальную модель — через прокси» без локальной модели — недоступно, с причиной", async () => {
+test("«Локальную нейросеть — через прокси» без локальной нейросети — недоступно, с причиной", async () => {
   vi.mocked(api.getSettings).mockResolvedValue({ ...structuredClone(settings), llm: { provider: "claude-code", enabled: ["claude-code"] } });
-  render(<SettingsPane endpoint={ep} recordingsDir={null} initial="models" />);
+  render(<SettingsPane endpoint={ep} recordingsDir={null} initial="ai" />);
   await userEvent.click(await screen.findByRole("button", { name: FINE }));
-  expect(screen.getByRole("switch", { name: "Локальную модель — через прокси" })).toBeDisabled();
-  expect(screen.getByText(/Включите локальную модель/)).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Локальную нейросеть — через прокси" })).toBeDisabled();
+  expect(screen.getByText(/Включите локальную нейросеть/)).toBeInTheDocument();
 });
 
 test("правка в «Тонкой настройке» сохраняется как обычно", async () => {

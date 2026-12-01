@@ -90,7 +90,7 @@ export function AsrSection({ draft, saved, set, endpoint, onOpenEngine, children
       <SettingsCard title="Устройство и движок">
         <FitPanel state={fitState} plan={fit?.plan ?? null}
           downloadNote={<>Скачать модели — в блоке{" "}
-            <Button variant="link" onClick={onOpenEngine}>«Модели распознавания»</Button>.</>}
+            <Button variant="link" onClick={onOpenEngine}>«Модели речи на компьютере»</Button>.</>}
           onApply={() => { for (const [k, x] of Object.entries(fit?.values ?? {})) set("asr", k, x); }} />
         {mac ? <MacAccel engine={engine} onEngineChanged={() => void loadEngine()} /> : (
           <AsrChoice draft={draft} saved={saved} set={set} engine={engine} engineTried={engineTried} models={models}

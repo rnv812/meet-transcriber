@@ -181,14 +181,14 @@ test("ассистент не запустился сразу (ok: false) — е
   expect(await screen.findByRole("alert")).toHaveTextContent("нет интерпретатора");
 });
 
-test("нет провайдера (409) — подсказка и ссылка в раздел «Модели» настроек", async () => {
+test("нет провайдера (409) — подсказка и ссылка в раздел «Нейросеть» настроек", async () => {
   vi.spyOn(api, "liveStart").mockRejectedValue(new api.ApiError(409, "no provider"));
   const { onOpen } = panel();
   await userEvent.click(screen.getByRole("button", { name: "С ассистентом" }));
   expect(await screen.findByText(new RegExp(NO_PROVIDER))).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "С ассистентом" })).toBeDisabled();
   await userEvent.click(screen.getByRole("button", { name: "Открыть настройки" }));
-  expect(onOpen).toHaveBeenCalledWith({ section: "models" });
+  expect(onOpen).toHaveBeenCalledWith({ section: "ai" });
 });
 
 test("провайдер не подключён заранее — «С ассистентом» недоступна сразу", () => {

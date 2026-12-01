@@ -1,7 +1,8 @@
 /**
- * Карточка настроек одной модели в «Моделях и анализе» (0.6.2): под таблицей
- * моделей — настройки только выбранной (модель по умолчанию или та, что
- * выбрана в таблице), а не строки всех включённых вперемешку.
+ * Карточка настроек одной нейросети в «Нейросети» (0.6.2; до 0.6.5 — в
+ * «Моделях и анализе»): под таблицей нейросетей — настройки только выбранной
+ * (нейросеть по умолчанию или та, что выбрана в таблице), а не строки всех
+ * включённых вперемешку. Модель и уровень рассуждений — внутри нейросети.
  *
  * - Claude Code — модель (sonnet, opus, haiku или своё имя) и уровень
  *   рассуждений (постоянный список);
@@ -12,7 +13,7 @@
  *   получен — текстом, имя модели вписывается в поле; нет входа в agy —
  *   строка с командой входа;
  * - OpenCode — поле «провайдер/модель» и список `opencode models`;
- * - локальная модель — `LocalModelRows`.
+ * - локальная нейросеть — `LocalModelRows`.
  *
  * Список из CLI — подсказка: поле имени — всегда (своё имя, которого CLI не
  * назвал); «Обновить список» — мимо кэша резидента.
@@ -46,10 +47,10 @@ export const AGY_EFFORT_LABEL = "Уровень рассуждений Antigravi
 /** Условия Google: на потребительских тарифах встраивание agy в чужие программы не поддерживается. */
 export const AGY_PLAN_NOTICE = "На личных (потребительских) тарифах Google встраивание Antigravity CLI в другие программы "
   + "не поддерживается. Для Meet рекомендуем ключ API Gemini или корпоративный вход Gemini Enterprise.";
-/** Модели локального сервера (`LocalModelRows`): подписи строк карточки. */
+/** Локальная нейросеть (`LocalModelRows`): подписи строк карточки. */
 export const LOCAL_LABELS = ["Адрес сервера", "Имя модели"];
 
-/** Подписи строк карточки каждой модели — поиск по настройкам открывает её карточку. */
+/** Подписи строк карточки каждой нейросети — поиск по настройкам открывает её карточку. */
 export const CARD_LABELS: Record<string, string[]> = {
   "claude-code": [MODEL_LABEL, EFFORT_LABEL],
   codex: [CODEX_MODEL_LABEL, CODEX_EFFORT_LABEL],
@@ -58,7 +59,7 @@ export const CARD_LABELS: Record<string, string[]> = {
   "openai-compatible": LOCAL_LABELS,
 };
 
-/** Модель, чья карточка показывает строку с этой подписью; нет — null. */
+/** Нейросеть, чья карточка показывает строку с этой подписью; нет — null. */
 export const cardOfLabel = (label: string): string | null =>
   Object.entries(CARD_LABELS).find(([, labels]) => labels.includes(label))?.[0] ?? null;
 
@@ -301,11 +302,11 @@ const CLAUDE_LIST: CliModel[] = [
   { id: "haiku", label: "Haiku", efforts: [] },
 ];
 
-/** Настройки одной модели (`provider`) — содержимое карточки под таблицей. */
+/** Настройки одной нейросети (`provider`) — содержимое карточки под таблицей. */
 export function ModelCard({ provider, title, note, llm, set, endpoint }: {
   provider: string;
   title: string;
-  /** Строка под заголовком: модель по умолчанию или выбрана в таблице. */
+  /** Строка под заголовком: нейросеть по умолчанию или выбрана в таблице. */
   note: string;
   llm: Record<string, unknown> | undefined;
   set: SetFn;
@@ -379,7 +380,7 @@ export function ModelCard({ provider, title, note, llm, set, endpoint }: {
   } else {
     body = (
       <>
-        <p className="muted sdesc">Локальная модель не использует базу знаний.</p>
+        <p className="muted sdesc">Локальная нейросеть не использует базу знаний.</p>
         <LocalModelRows baseUrl={str("base_url")} model={str("local_model")} set={set} endpoint={endpoint}
           viaProxy={llm?.local_via_proxy === true} />
       </>

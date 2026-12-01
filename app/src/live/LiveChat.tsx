@@ -52,7 +52,7 @@ import { clock } from "../lib/format";
 import { Markdown } from "../lib/markdown";
 import { inTauri, openFolder, openMaterial, openUserPath, trayPanelOpen } from "../lib/shell";
 import type { SettingsLinks } from "../lib/markdown";
-import { MENU, sectionTitle, type SectionId } from "../features/settings/settingsIndex";
+import { placeOf, sectionTitle } from "../features/settings/settingsIndex";
 import type { PathActions } from "../ui/PathLink";
 import type { ChatMessage, ChatReaction } from "../lib/types";
 import { AgentMark } from "../ui/AgentMark";
@@ -85,10 +85,17 @@ const PATH_ACTIONS: PathActions = {
   open: (path) => openUserPath(path, false),
   reveal: (path) => openUserPath(path, true),
 };
-/** Ссылки `meet://settings/раздел` в ответах (0.5): кнопка открывает раздел настроек главного окна. */
-const SETTINGS_LINKS: SettingsLinks = {
+/**
+ * Ссылки `meet://settings/раздел` в ответах (0.5): кнопка открывает раздел настроек главного окна.
+ * Id разбирается как у настроек (`placeOf`): прежние id (`models`, `analysis`…) остаются кнопками,
+ * главное окно само ведёт их в нынешний раздел.
+ */
+export const SETTINGS_LINKS: SettingsLinks = {
   open: (section) => { void trayPanelOpen({ section }).catch(() => {}); },
-  title: (section) => (MENU.some((m) => m.id === section) ? sectionTitle(section as SectionId) : null),
+  title: (section) => {
+    const place = placeOf(section);
+    return place ? sectionTitle(place.section) : null;
+  },
 };
 
 /** Подсказка у строки «Ассистент хотел … — запрос заблокирован». */

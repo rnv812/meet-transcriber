@@ -15,14 +15,15 @@ import { PROCESS_TAP_LABEL, SKIP_BLUETOOTH_LABEL } from "./SoundSection";
 
 export type SectionId =
   | "app" | "sound" | "auto" | "asr" | "speakers" | "dictionary"
-  | "models" | "assistant" | "categories" | "export"
+  | "ai" | "after" | "assistant" | "categories" | "export"
   | "advanced" | "diagnostics" | "about";
 
 /**
  * Блок внутри раздела, к которому ведёт прежний id (0.6.2: 17 разделов
- * сведены в 13): «Оформление» и «Приложение» — в «Общем», «Движок и модели» —
- * в «Распознавании», «Анализ встречи» — в «Моделях и анализе», «Jira» — в
- * «Экспорте и Jira». Якорь — `data-block` у первой карточки блока.
+ * сведены в 13; 0.6.5: «Модели и анализ» разделён на «Нейросеть» и «После
+ * встречи», разделов 14): «Оформление» и «Приложение» — в «Общем», «Движок и
+ * модели» — в «Распознавании», «Анализ встречи» — в «После встречи», «Jira» —
+ * в «Экспорте и Jira». Якорь — `data-block` у первой карточки блока.
  */
 export type BlockId = "appearance" | "app" | "engine" | "analysis" | "jira";
 
@@ -34,7 +35,10 @@ export const MENU_GROUPS: { title: string; items: { id: SectionId; title: string
     title: "Расшифровка",
     items: [{ id: "asr", title: "Распознавание" }, { id: "speakers", title: "Спикеры" }, { id: "dictionary", title: "Словарь" }],
   },
-  { title: "ИИ", items: [{ id: "models", title: "Модели и анализ" }, { id: "assistant", title: "Ассистент" }] },
+  {
+    title: "ИИ",
+    items: [{ id: "ai", title: "Нейросеть" }, { id: "after", title: "После встречи" }, { id: "assistant", title: "Ассистент" }],
+  },
   { title: "Встречи", items: [{ id: "categories", title: "Категории" }, { id: "export", title: "Экспорт и Jira" }] },
   {
     title: "Система",
@@ -43,6 +47,54 @@ export const MENU_GROUPS: { title: string; items: { id: SectionId; title: string
 ];
 
 export const MENU = MENU_GROUPS.flatMap((g) => g.items);
+
+/** Куда ведёт ссылка на настройки: раздел и, если нужно, блок в нём («asr#engine»). */
+export type Place = SectionId | `${SectionId}#${BlockId}`;
+
+/**
+ * Прежние id разделов → место в нынешних 14 (раздел#блок): глубокие ссылки
+ * трея (`{section:"assistant"}`), карточек (`onOpenSettings(...)`),
+ * `StorageNotices` (`"engine"`), событие оболочки `open-section` и ссылки
+ * агента `meet://settings/<раздел>` продолжают работать. «app» — прежнее
+ * «Приложение»: теперь блок в «Общем» (раздел с тем же id из меню открывается
+ * сверху). «models» — «Модели и анализ» 0.6.2: выбор нейросети — в
+ * «Нейросети», блок анализа — в «После встречи».
+ */
+export const LEGACY_SECTION: Record<string, Place> = {
+  appearance: "app#appearance",
+  app: "app#app",
+  recording: "app#app",
+  sound: "sound",
+  auto: "auto",
+  asr: "asr",
+  engine: "asr#engine",
+  export: "export",
+  jira: "export#jira",
+  assistant: "assistant",
+  analysis: "after#analysis",
+  categories: "categories",
+  markup: "after#analysis",
+  models: "ai",
+  "models#analysis": "after#analysis",
+  diagnostics: "diagnostics",
+  about: "about",
+  advanced: "advanced",
+};
+
+const BLOCKS: readonly string[] = ["appearance", "app", "engine", "analysis", "jira"] satisfies BlockId[];
+
+/**
+ * Место по id: прежний id (LEGACY_SECTION), id раздела или «раздел#блок»;
+ * неизвестный — undefined.
+ */
+export function placeOf(id: string | undefined): { section: SectionId; block: BlockId | null } | undefined {
+  if (!id) return undefined;
+  const place: string = Object.hasOwn(LEGACY_SECTION, id) ? LEGACY_SECTION[id]! : id;
+  const [name, block] = place.split("#");
+  const section = MENU.find((m) => m.id === name)?.id;
+  if (!section) return undefined;
+  return { section, block: block && BLOCKS.includes(block) ? block as BlockId : null };
+}
 
 /** Название раздела в меню. */
 export const sectionTitle = (id: SectionId): string => MENU.find((m) => m.id === id)?.title ?? id;
@@ -167,18 +219,22 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "asr", label: "Папка моделей", hint: "Перенос моделей на другой диск", keywords: ["кэш", "hugging face", "перенос", "диск"] },
   { section: "asr", label: "Папка моделей GigaAM", keywords: ["gigaam"] },
   // ИИ
-  { section: "models", label: "Модели", hint: "Какие включены и какая по умолчанию", keywords: ["провайдер", "claude", "codex", "opencode", "antigravity", "agy", "gemini", "локальная"] },
-  { section: "models", label: "Модель Claude Code", keys: ["llm.model", "llm.effort"], keywords: ["sonnet", "opus", "haiku", "уровень рассуждений", "effort"] },
-  // Строки карточки одной модели (0.6.2): поиск открывает карточку своей модели (`ModelCard.cardOfLabel`).
-  { section: "models", label: "Модель Codex", keys: ["llm.codex_model"], hint: "Список моделей — из самого Codex", keywords: ["codex", "gpt", "openai", "model"] },
-  { section: "models", label: "Уровень рассуждений Codex", keys: ["llm.codex_effort"], keywords: ["effort", "reasoning", "думает"] },
-  { section: "models", label: "Модель OpenCode", keys: ["llm.opencode_model"] },
-  { section: "models", label: "Модель Antigravity CLI", keys: ["llm.agy_model"], keywords: ["agy", "gemini", "antigravity"] },
-  { section: "models", label: "Уровень рассуждений Antigravity CLI", keys: ["llm.agy_effort"], keywords: ["agy", "gemini", "effort", "thinking", "думает"] },
-  { section: "models", label: "Адрес сервера", keys: ["llm.base_url"], hint: "Локальная модель: LM Studio, Ollama, vLLM", keywords: ["ollama", "lm studio", "url"] },
-  { section: "models", label: "Имя модели", keys: ["llm.local_model"], hint: "Локальная модель", keywords: ["ollama", "qwen"] },
-  { section: "models", label: "Прокси для подключения к моделям", keys: ["llm.proxy"], keywords: ["proxy", "сеть"] },
-  { section: "models", label: "Локальную модель — через прокси", keys: ["llm.local_via_proxy"], keywords: ["proxy"], advanced: true },
+  // «Нейросеть»: какой пользоваться, модель и уровень рассуждений внутри неё, прокси, проверка.
+  {
+    section: "ai", label: "Нейросети", hint: "Какие включены и какая по умолчанию",
+    keywords: ["модели", "провайдер", "claude", "codex", "opencode", "antigravity", "agy", "gemini", "локальная", "проверить"],
+  },
+  { section: "ai", label: "Модель Claude Code", keys: ["llm.model", "llm.effort"], keywords: ["sonnet", "opus", "haiku", "уровень рассуждений", "effort"] },
+  // Строки карточки одной нейросети (0.6.2): поиск открывает карточку своей нейросети (`ModelCard.cardOfLabel`).
+  { section: "ai", label: "Модель Codex", keys: ["llm.codex_model"], hint: "Список моделей — из самого Codex", keywords: ["codex", "gpt", "openai", "model"] },
+  { section: "ai", label: "Уровень рассуждений Codex", keys: ["llm.codex_effort"], keywords: ["effort", "reasoning", "думает"] },
+  { section: "ai", label: "Модель OpenCode", keys: ["llm.opencode_model"] },
+  { section: "ai", label: "Модель Antigravity CLI", keys: ["llm.agy_model"], keywords: ["agy", "gemini", "antigravity"] },
+  { section: "ai", label: "Уровень рассуждений Antigravity CLI", keys: ["llm.agy_effort"], keywords: ["agy", "gemini", "effort", "thinking", "думает"] },
+  { section: "ai", label: "Адрес сервера", keys: ["llm.base_url"], hint: "Локальная нейросеть: LM Studio, Ollama, vLLM", keywords: ["ollama", "lm studio", "url"] },
+  { section: "ai", label: "Имя модели", keys: ["llm.local_model"], hint: "Локальная нейросеть", keywords: ["ollama", "qwen"] },
+  { section: "ai", label: "Прокси для подключения к нейросетям", keys: ["llm.proxy"], keywords: ["proxy", "сеть", "модели"] },
+  { section: "ai", label: "Локальную нейросеть — через прокси", keys: ["llm.local_via_proxy"], keywords: ["proxy", "локальная модель"], advanced: true },
   { section: "assistant", label: "Ассистент — участник встречи", keys: ["assist.participant"], hint: "Агент, который пишет во время встречи", keywords: ["участник", "агент"] },
   { section: "assistant", label: "Профиль по умолчанию", keys: ["assist.profile"], hint: "Рабочая встреча или личный", keywords: ["личный", "рабочая"], requires: UNDER_PARTICIPANT },
   { section: "assistant", label: "Как часто писать", keys: ["assist.frequency"], keywords: ["частота", "реже", "чаще"], requires: UNDER_PARTICIPANT },
@@ -210,18 +266,19 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { section: "assistant", label: "Активность подсказок", keys: ["assist.activity"], hint: "Прежний режим (участник выключен)", keywords: ["подсказки", "сводка"], advanced: true },
   { section: "assistant", label: "Модель для живых подсказок", keys: ["assist.hints_model"], hint: "Прежний режим (участник выключен)", keywords: ["подсказки", "быстрее"], advanced: true },
   { section: "assistant", label: "Сколько подсказок держать", keys: ["assist.max_hints"], hint: "Прежний режим (участник выключен)", keywords: ["подсказки"], advanced: true },
-  { section: "models", label: "Анализировать встречу после расшифровки", keywords: ["анализ", "автоматически"] },
-  { section: "models", label: "Типы реплик", keys: ["analysis.types", "transcript_view.types"], hint: "Размечать и показывать: вопрос, решение, задача, риск", keywords: ["значки", "разметка", "фильтры"] },
-  { section: "models", label: "Важность", keys: ["analysis.importance", "transcript_view.importance"], hint: "Размечать и показывать: полоса у важных реплик", keywords: ["важные реплики", "разметка"] },
-  { section: "models", label: "Главы", keys: ["analysis.chapters", "transcript_view.chapters"], hint: "Размечать и показывать: заголовки глав", keywords: ["разметка", "темы"] },
-  { section: "models", label: "Наблюдения", keys: ["analysis.insights", "transcript_view.insights"], hint: "Размечать и показывать: блок «Наблюдения»", keywords: ["разметка", "противоречия"] },
-  { section: "models", label: "Ссылки на задачи", keys: ["analysis.issues"], hint: "Размечать и показывать: задачи Jira", keywords: ["jira", "разметка"] },
-  { section: "models", label: "Кривая важности над плеером", keys: ["transcript_view.curve"], keywords: ["плеер", "кривая"] },
-  { section: "models", label: "Подписи глав на полосе плеера", keys: ["transcript_view.bar_labels"], keywords: ["плеер", "главы"] },
-  { section: "models", label: "Улучшать расшифровку автоматически после распознавания", keys: ["analysis.improve_auto"], keywords: ["улучшить", "исправления"] },
-  { section: "models", label: "Название встречи", keys: ["analysis.title"], hint: "Модель предлагает название", keywords: ["заголовок"] },
-  { section: "models", label: "Придумывать название встречи", keys: ["assistant.auto_title"], hint: "Название ставится само", keywords: ["заголовок", "автоматически"] },
-  { section: "models", label: "Определять категорию автоматически", keys: ["analysis.category"], keywords: ["категория"] },
+  // «После встречи»: анализ, разметка, плеер, улучшение расшифровки, название и категория.
+  { section: "after", label: "Анализировать встречу после расшифровки", keywords: ["анализ", "автоматически"] },
+  { section: "after", label: "Типы реплик", keys: ["analysis.types", "transcript_view.types"], hint: "Размечать и показывать: вопрос, решение, задача, риск", keywords: ["значки", "разметка", "фильтры"] },
+  { section: "after", label: "Важность", keys: ["analysis.importance", "transcript_view.importance"], hint: "Размечать и показывать: полоса у важных реплик", keywords: ["важные реплики", "разметка"] },
+  { section: "after", label: "Главы", keys: ["analysis.chapters", "transcript_view.chapters"], hint: "Размечать и показывать: заголовки глав", keywords: ["разметка", "темы"] },
+  { section: "after", label: "Наблюдения", keys: ["analysis.insights", "transcript_view.insights"], hint: "Размечать и показывать: блок «Наблюдения»", keywords: ["разметка", "противоречия"] },
+  { section: "after", label: "Ссылки на задачи", keys: ["analysis.issues"], hint: "Размечать и показывать: задачи Jira", keywords: ["jira", "разметка"] },
+  { section: "after", label: "Кривая важности над плеером", keys: ["transcript_view.curve"], keywords: ["плеер", "кривая"] },
+  { section: "after", label: "Подписи глав на полосе плеера", keys: ["transcript_view.bar_labels"], keywords: ["плеер", "главы"] },
+  { section: "after", label: "Улучшать расшифровку автоматически после распознавания", keys: ["analysis.improve_auto"], keywords: ["улучшить", "исправления"] },
+  { section: "after", label: "Название встречи", keys: ["analysis.title"], hint: "Нейросеть предлагает название", keywords: ["заголовок"] },
+  { section: "after", label: "Придумывать название встречи", keys: ["assistant.auto_title"], hint: "Название ставится само", keywords: ["заголовок", "автоматически"] },
+  { section: "after", label: "Определять категорию автоматически", keys: ["analysis.category"], keywords: ["категория"] },
   // Встречи
   { section: "categories", label: "Категории встреч", hint: "Названия, цвета и описания для ИИ", keywords: ["категория", "цвет"] },
   { section: "export", label: "Папка для встреч", hint: "Куда выгружаются встречи в базе знаний", keywords: ["obsidian", "база знаний", "выгрузка"] },

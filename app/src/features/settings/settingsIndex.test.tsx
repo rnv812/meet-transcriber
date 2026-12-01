@@ -136,7 +136,8 @@ test("каждая подпись строки в каждом разделе е
   expect(first.get("asr")).toContain("Уточнять время каждого слова");
   expect(first.get("auto")).toContain("Сайты звонков");
   expect(second.get("assistant")).toContain("Активность подсказок");
-  expect(first.get("models")).toContain("Главы");
+  expect(first.get("after")).toContain("Главы");
+  expect(first.get("ai")).toContain("Нейросети");
   // Блоки бывших разделов — в новых местах.
   expect(first.get("asr")).toContain("Расположение");
   expect(first.get("app")).toContain("Тема");
@@ -162,7 +163,7 @@ test("индекс: известные разделы, без повторов; 
     "auto › Сайты звонков",
     "auto › Только если в заголовке окна сайт звонка",
     "export › Шаблон ключа для текста",
-    "models › Локальную модель — через прокси",
+    "ai › Локальную нейросеть — через прокси",
   ].sort());
 });
 
@@ -177,10 +178,13 @@ test("поиск: по подписи, пояснению и ключевым с
   expect(searchSettings("   ")).toEqual([]);
   const labels = (q: string) => searchSettings(q).map((e) => `${e.section} › ${e.label}`);
   expect(labels("прокси")).toEqual(expect.arrayContaining([
-    "models › Прокси для подключения к моделям", "models › Локальную модель — через прокси",
+    "ai › Прокси для подключения к нейросетям", "ai › Локальную нейросеть — через прокси",
   ]));
   // Начало подписи — выше совпадения в середине.
-  expect(labels("прокси")[0]).toBe("models › Прокси для подключения к моделям");
+  expect(labels("прокси")[0]).toBe("ai › Прокси для подключения к нейросетям");
+  // Разметка и плеер — в «После встречи», не в «Нейросети».
+  expect(labels("главы")).toContain("after › Главы");
+  expect(labels("главы").every((l) => l.startsWith("after › "))).toBe(true);
   expect(labels("ТОКЕН")).toContain("speakers › Токен Hugging Face");
   expect(labels("hf")).toContain("speakers › Токен Hugging Face");
   expect(labels("нахлест")).toEqual(["speakers › Отмечать одновременную речь"]);

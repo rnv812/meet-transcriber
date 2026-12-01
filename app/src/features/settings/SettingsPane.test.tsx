@@ -327,9 +327,9 @@ const catalogue = (): api.ModelsState => ({
   can_download: true, can_download_gigaam: true, gigaam_cache: "C:\\data\\meet\\models\\gigaam",
 });
 
-/** Строка модели — в карточке «Модели распознавания» (выше в том же разделе модели названы и в выборе). */
+/** Строка модели — в карточке «Модели речи на компьютере» (выше в том же разделе модели названы и в выборе). */
 const modelRow = (title: string) => {
-  const card = screen.getByRole("heading", { level: 3, name: "Модели распознавания" }).closest("section")!;
+  const card = screen.getByRole("heading", { level: 3, name: "Модели речи на компьютере" }).closest("section")!;
   const label = within(card as HTMLElement).getByText(title);
   return label.closest(".srow") as HTMLElement;
 };
@@ -527,10 +527,10 @@ test("«Распознавание»: вопрос при уходе знает 
   await waitFor(() => expect(guard.current?.dirty).toEqual([]));
 });
 
-test("«Распознавание»: ссылка «Модели распознавания» прокручивает к блоку движка и моделей того же раздела", async () => {
+test("«Распознавание»: ссылка «Модели речи на компьютере» прокручивает к блоку движка и моделей того же раздела", async () => {
   const scrolled = watchScrolls();
   await openEngine();
-  await userEvent.click(await screen.findByRole("button", { name: "«Модели распознавания»" }));
+  await userEvent.click(await screen.findByRole("button", { name: "«Модели речи на компьютере»" }));
   expect(screen.getByRole("heading", { level: 2, name: "Распознавание" })).toBeInTheDocument();
   await waitFor(() => expect(scrolled.at(-1)).toHaveAttribute("data-block", "engine"));
   expect(scrolled.at(-1)).toContainElement(screen.getByRole("heading", { level: 3, name: "Движок расшифровки" }));
@@ -753,7 +753,7 @@ const GROUPS: [string, string[]][] = [
   ["Общее", ["Общее"]],
   ["Запись", ["Звук", "Автозапись"]],
   ["Расшифровка", ["Распознавание", "Спикеры", "Словарь"]],
-  ["ИИ", ["Модели и анализ", "Ассистент"]],
+  ["ИИ", ["Нейросеть", "После встречи", "Ассистент"]],
   ["Встречи", ["Категории", "Экспорт и Jira"]],
   ["Система", ["Дополнительно", "Диагностика", "О программе"]],
 ];
@@ -784,7 +784,9 @@ test.each([
   ["sound", "Звук"], ["auto", "Автозапись"], ["asr", "Распознавание"], ["export", "Экспорт и Jira"],
   ["assistant", "Ассистент"], ["categories", "Категории"], ["diagnostics", "Диагностика"],
   ["about", "О программе"], ["advanced", "Дополнительно"],
-  ["speakers", "Спикеры"], ["dictionary", "Словарь"], ["models", "Модели и анализ"],
+  ["speakers", "Спикеры"], ["dictionary", "Словарь"], ["ai", "Нейросеть"], ["after", "После встречи"],
+  // Прежний id раздела «Модели и анализ» (0.6.2) ведёт в «Нейросеть».
+  ["models", "Нейросеть"],
 ])("id «%s» открывает раздел «%s»", async (id, title) => {
   render(<SettingsPane endpoint={ep} recordingsDir={null} initial={id} />);
   expect(await screen.findByRole("heading", { level: 2, name: title })).toBeInTheDocument();
@@ -803,8 +805,9 @@ test.each([
   // прежний id, новый раздел, блок, заголовок первой карточки блока
   ["engine", "Распознавание", "engine", "Движок расшифровки"],
   ["asr#engine", "Распознавание", "engine", "Движок расшифровки"],
-  ["analysis", "Модели и анализ", "analysis", "Анализ после расшифровки"],
-  ["markup", "Модели и анализ", "analysis", "Анализ после расшифровки"],
+  ["analysis", "После встречи", "analysis", "Анализ после расшифровки"],
+  ["markup", "После встречи", "analysis", "Анализ после расшифровки"],
+  ["models#analysis", "После встречи", "analysis", "Анализ после расшифровки"],
   ["jira", "Экспорт и Jira", "jira", "Jira"],
   ["appearance", "Общее", "appearance", "Оформление"],
   ["app", "Общее", "app", "Запуск и уведомления"],
@@ -825,24 +828,25 @@ test("раздел по своему id открывается сверху: п�
   expect(scrolled).toEqual([]);
 });
 
-test("LEGACY_SECTION: прежние id 0.3.7 и 0.4 ведут в раздел и блок; разделов 13", () => {
+test("LEGACY_SECTION: прежние id 0.3.7, 0.4 и 0.6.2 ведут в раздел и блок; разделов 14", () => {
   expect(Object.keys(LEGACY_SECTION).sort()).toEqual([
     "about", "advanced", "analysis", "app", "appearance", "asr", "assistant", "auto", "categories", "diagnostics",
-    "engine", "export", "jira", "markup", "recording", "sound",
+    "engine", "export", "jira", "markup", "models", "models#analysis", "recording", "sound",
   ]);
   expect(LEGACY_SECTION).toMatchObject({
-    engine: "asr#engine", analysis: "models#analysis", markup: "models#analysis", jira: "export#jira",
+    engine: "asr#engine", analysis: "after#analysis", markup: "after#analysis", jira: "export#jira",
+    models: "ai", "models#analysis": "after#analysis",
     appearance: "app#appearance", app: "app#app", recording: "app#app",
   });
-  expect(GROUPS.flatMap(([, items]) => items)).toHaveLength(13);
+  expect(GROUPS.flatMap(([, items]) => items)).toHaveLength(14);
 });
 
 test("повторная просьба открыть прежний раздел (новый initialTick) возвращает в его новый раздел", async () => {
   const { rerender } = render(<SettingsPane endpoint={ep} recordingsDir={null} initial="markup" initialTick={1} />);
-  expect(await screen.findByRole("heading", { level: 2, name: "Модели и анализ" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 2, name: "После встречи" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Звук" }));
   rerender(<SettingsPane endpoint={ep} recordingsDir={null} initial="markup" initialTick={2} />);
-  expect(await screen.findByRole("heading", { level: 2, name: "Модели и анализ" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 2, name: "После встречи" })).toBeInTheDocument();
 });
 
 test("«Спикеры»: токен Hugging Face, «Мой голос», порог узнавания и одновременная речь — подгруппы-карточки", async () => {
@@ -901,19 +905,19 @@ test("«Приложение»: уведомления, папка записе�
   expect(screen.getByText("Мастер первого запуска")).toBeInTheDocument();
 });
 
-test("«Модели и анализ» — провайдеры и прокси; «Ассистент» — участник и база знаний, без моделей и запуска агента", async () => {
-  render(<SettingsPane endpoint={ep} recordingsDir={null} initial="models" />);
-  expect(await screen.findByRole("table", { name: "Модели" })).toBeInTheDocument();
-  expect(screen.getByRole("radiogroup", { name: "Прокси для подключения к моделям" })).toBeInTheDocument();
+test("«Нейросеть» — нейросети и прокси; «Ассистент» — участник и база знаний, без нейросетей и запуска агента", async () => {
+  render(<SettingsPane endpoint={ep} recordingsDir={null} initial="ai" />);
+  expect(await screen.findByRole("table", { name: "Нейросети" })).toBeInTheDocument();
+  expect(screen.getByRole("radiogroup", { name: "Прокси для подключения к нейросетям" })).toBeInTheDocument();
   expect(screen.queryByRole("switch", { name: "Ассистент — участник встречи" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Ассистент" }));
   expect(await screen.findByRole("switch", { name: "Ассистент — участник встречи" })).toBeInTheDocument();
   expect(screen.getByRole("group", { name: "База знаний для ассистента" })).toBeInTheDocument();
-  expect(screen.queryByRole("table", { name: "Модели" })).toBeNull();
+  expect(screen.queryByRole("table", { name: "Нейросети" })).toBeNull();
   expect(screen.queryByRole("group", { name: "Запуск Claude Code" })).toBeNull();
-  // Модель, которая ведёт ассистента, выбирается в «Моделях и анализе» — туда ссылка.
-  await userEvent.click(screen.getByRole("button", { name: "«Модели и анализ»" }));
-  expect(screen.getByRole("heading", { level: 2, name: "Модели и анализ" })).toBeInTheDocument();
+  // Нейросеть, которая ведёт ассистента, выбирается в «Нейросети» — туда ссылка.
+  await userEvent.click(screen.getByRole("button", { name: "«Нейросеть»" }));
+  expect(screen.getByRole("heading", { level: 2, name: "Нейросеть" })).toBeInTheDocument();
 });
 
 test("«Дополнительно»: команда после записи, маркер видеокарты и запуск агента (вкладка «Агент»)", async () => {
@@ -924,12 +928,20 @@ test("«Дополнительно»: команда после записи, м
   expect(screen.getByRole("group", { name: "Запуск Claude Code" })).toBeInTheDocument();
 });
 
-test("«Модели и анализ» — модели и блок анализа встречи (адрес и проекты Jira — нет); Jira — в «Экспорте и Jira»", async () => {
-  render(<SettingsPane endpoint={ep} recordingsDir={null} initial="models" />);
-  expect(await screen.findByRole("table", { name: "Модели" })).toBeInTheDocument();
+test("«После встречи» — анализ, разметка, плеер, название (без нейросетей и Jira); «Нейросеть» — без анализа", async () => {
+  render(<SettingsPane endpoint={ep} recordingsDir={null} initial="after" />);
+  expect(await screen.findByRole("switch", { name: "Анализировать встречу после расшифровки" })).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Улучшать расшифровку автоматически после распознавания" })).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Определять категорию автоматически" })).toBeInTheDocument();
+  expect(screen.queryByRole("table", { name: "Нейросети" })).toBeNull();
+  expect(screen.queryByRole("radiogroup", { name: "Прокси для подключения к нейросетям" })).toBeNull();
   expect(screen.getByRole("switch", { name: "Типы реплик: показывать" })).toBeInTheDocument();
   expect(screen.getByRole("switch", { name: "Подписи глав на полосе плеера" })).toBeInTheDocument();
   expect(screen.queryByRole("switch", { name: "Ссылки на задачи Jira" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Нейросеть" }));
+  expect(await screen.findByRole("table", { name: "Нейросети" })).toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: "Анализировать встречу после расшифровки" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "Типы реплик: показывать" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Экспорт и Jira" }));
   expect(await screen.findByRole("switch", { name: "Ссылки на задачи Jira" })).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Адрес Jira" })).toBeInTheDocument();
@@ -938,7 +950,7 @@ test("«Модели и анализ» — модели и блок анализ
 
 test("«Тонкая настройка» объединённого раздела — одна, внизу, после всех блоков", async () => {
   const { container } = render(<SettingsPane endpoint={ep} recordingsDir={null} initial="asr" />);
-  await screen.findByRole("heading", { level: 3, name: "Модели распознавания" });
+  await screen.findByRole("heading", { level: 3, name: "Модели речи на компьютере" });
   expect(screen.getAllByRole("button", { name: "Тонкая настройка" })).toHaveLength(1);
   expect(container.querySelector(".settings__content > :last-child")).toHaveClass("sfine");
 });
@@ -984,10 +996,11 @@ test.each([
   ["ui", "notifications", ["app"]], ["ui", "theme", []], ["auto_record", "grace_minutes", ["auto"]],
   ["asr", "device", ["asr"]], ["asr", "align", ["asr"]], ["asr", "language", ["asr"]],
   ["asr", "voice_threshold", ["speakers"]], ["asr", "overlap", ["speakers"]], ["asr", "fast_diarization", ["speakers"]], ["asr", "mic_speakers", ["speakers"]], ["asr", "mic_dedupe", ["speakers"]], ["asr", "replacements", ["dictionary"]],
-  ["llm", "provider", ["models"]], ["llm", "proxy", ["models"]], ["assist", "participant", ["assistant"]],
+  ["llm", "provider", ["ai"]], ["llm", "proxy", ["ai"]], ["llm", "model", ["ai"]], ["assist", "participant", ["assistant"]],
   ["assist", "window_seconds", ["assistant"]], ["assistant", "knowledge_dir", ["assistant"]],
-  ["assistant", "auto_title", ["models"]], ["agent", "launch", ["advanced"]], ["analysis", "auto", ["models"]],
-  ["transcript_view", "types", ["models"]], ["transcript_view", "curve", ["models"]], ["transcript_view", "jira", ["models", "export"]],
+  ["assistant", "auto_title", ["after"]], ["agent", "launch", ["advanced"]], ["analysis", "auto", ["after"]],
+  ["analysis", "improve_auto", ["after"]],
+  ["transcript_view", "types", ["after"]], ["transcript_view", "curve", ["after"]], ["transcript_view", "jira", ["after", "export"]],
   ["integrations", "jira_base_url", ["export"]], ["integrations", "gpu_marker", ["advanced"]], ["hooks", "command", ["advanced"]],
   ["export", "folder_template", ["export"]],
 ] as const)("sectionsOf(%s, %s) — %j", (group, key, sections) => {
@@ -1067,6 +1080,48 @@ describe("«изменено» и «Сбросить раздел»", () => {
     expect(screen.getByRole("spinbutton")).toHaveValue(60);
     expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
     expect(api.patchSettings).not.toHaveBeenCalled();
+  });
+
+  test("«Сбросить раздел» в «После встречи» возвращает разметку и не трогает llm.*", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({
+      ...structuredClone(settings), analysis: { chapters: false }, llm: { provider: "codex", model: "opus" },
+    });
+    vi.mocked(api.getSettingsDefaults).mockResolvedValue({
+      defaults: { analysis: { chapters: true }, llm: { model: "" } }, changed: ["analysis.chapters", "llm.model"],
+    });
+    render(<SettingsPane endpoint={ep} recordingsDir={null} initial="after" />);
+    await waitFor(() => expect(api.getSettingsDefaults).toHaveBeenCalled());
+    const keys = vi.mocked(api.getSettingsDefaults).mock.calls.at(-1)![1];
+    expect(keys).toContain("analysis.chapters");
+    expect(keys.filter((k: string) => k.startsWith("llm."))).toEqual([]);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Сбросить раздел" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить раздел" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Вернуть умолчания в разделе «После встречи»?" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent("Главы");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Вернуть" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(api.patchSettings).toHaveBeenCalledWith(ep, { analysis: { chapters: true } }));
+  });
+
+  test("«Сбросить раздел» в «После встречи» возвращает разметку и не трогает llm.*", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({
+      ...structuredClone(settings), analysis: { chapters: false }, llm: { provider: "codex", model: "opus" },
+    });
+    vi.mocked(api.getSettingsDefaults).mockResolvedValue({
+      defaults: { analysis: { chapters: true }, llm: { model: "" } }, changed: ["analysis.chapters", "llm.model"],
+    });
+    render(<SettingsPane endpoint={ep} recordingsDir={null} initial="after" />);
+    await waitFor(() => expect(api.getSettingsDefaults).toHaveBeenCalled());
+    const keys = vi.mocked(api.getSettingsDefaults).mock.calls.at(-1)![1];
+    expect(keys).toContain("analysis.chapters");
+    expect(keys.filter((k: string) => k.startsWith("llm."))).toEqual([]);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Сбросить раздел" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить раздел" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Вернуть умолчания в разделе «После встречи»?" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent("Главы");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Вернуть" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(api.patchSettings).toHaveBeenCalledWith(ep, { analysis: { chapters: true } }));
   });
 
   test("нечего возвращать — «Сбросить раздел» недоступна; раздел без опций по умолчанию — кнопки нет", async () => {
@@ -1192,7 +1247,7 @@ describe("«Подобрать под этот компьютер» и «Как 
     await waitFor(() => expect(within(deviceRow("Процессор")).getByRole("radio", { name: "Whisper" })).toHaveFocus());
   });
 
-  test("«Спикеры», «Модели и анализ», «Ассистент»: строки «Как сейчас» по сохранённым настройкам", async () => {
+  test("«Спикеры», «Нейросеть», «После встречи», «Ассистент»: строки «Как сейчас» по сохранённым настройкам", async () => {
     vi.mocked(api.getSettings).mockResolvedValue({
       ...structuredClone(settings),
       asr: { ...settings.asr, overlap: true, fast_diarization: false, voice_threshold: 0.75, mic_speakers: true, mic_dedupe: false },
@@ -1208,17 +1263,19 @@ describe("«Подобрать под этот компьютер» и «Как 
     render(<SettingsPane endpoint={ep} recordingsDir={null} initial="speakers" />);
     expect(await nowLine()).toHaveTextContent(
       "pyannote · порог узнавания 75% · нахлёст отмечается · голоса в микрофоне различаются · повторы не убираются");
-    await userEvent.click(screen.getByRole("button", { name: "Модели и анализ" }));
-    expect(await nowLine()).toHaveTextContent("по умолчанию — Codex · включены: Claude Code, Codex · без анализа после расшифровки");
+    await userEvent.click(screen.getByRole("button", { name: "Нейросеть" }));
+    expect(await nowLine()).toHaveTextContent(/: по умолчанию — Codex · включены: Claude Code, Codex$/);
+    await userEvent.click(screen.getByRole("button", { name: "После встречи" }));
+    expect(await nowLine()).toHaveTextContent(/: без анализа после расшифровки · /);
     await userEvent.click(screen.getByRole("button", { name: "Ассистент" }));
     const line = await nowLine();
     expect(line).toHaveTextContent("участник встречи · ведёт Codex · профиль «Рабочая встреча» · пишет обычно · база знаний — Work");
-    // Ссылка на модель ведёт в «Модели и анализ», к таблице моделей.
+    // Ссылка на нейросеть ведёт в «Нейросеть», к таблице нейросетей.
     await userEvent.click(within(line).getByRole("button", { name: "ведёт Codex" }));
-    expect(await screen.findByRole("heading", { level: 2, name: "Модели и анализ" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Нейросеть" })).toBeInTheDocument();
   });
 
-  test("«Модели и анализ»: подбор выключает не найденные на машине модели и ничего не включает", async () => {
+  test("«Нейросеть»: подбор выключает не найденные на машине нейросети и ничего не включает", async () => {
     vi.mocked(api.getSettings).mockResolvedValue({
       ...structuredClone(settings),
       llm: { provider: "auto", enabled: ["claude-code", "codex", "opencode"] },
@@ -1236,12 +1293,11 @@ describe("«Подобрать под этот компьютер» и «Как 
     expect(changes).toHaveTextContent("Выключить Codex — не найден на этом компьютере");
     expect(changes).toHaveTextContent("Выключить OpenCode — не найден на этом компьютере");
     expect(screen.getByText("Скачивать ничего не нужно.")).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Анализировать встречу после расшифровки" })).not.toBeChecked();
     expect(api.patchSettings).not.toHaveBeenCalled();
     expect(await savedPatch()).toEqual({ llm: { enabled: ["claude-code"] } });
   });
 
-  test("«Модели и анализ»: пока сведения о моделях на машине не пришли — кнопка недоступна", async () => {
+  test("«Нейросеть»: пока сведения о нейросетях на машине не пришли — кнопка недоступна", async () => {
     vi.mocked(api.getAssistant).mockImplementation(() => new Promise(() => {}));
     render(<SettingsPane endpoint={ep} recordingsDir={null} initial="models" />);
     expect(await fitButton()).toBeDisabled();

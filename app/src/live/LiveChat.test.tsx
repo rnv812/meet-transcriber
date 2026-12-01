@@ -12,7 +12,8 @@ vi.mock("../lib/api", async (orig) => ({
 import { clickChat, confirmChat, postChat, reactChat } from "../lib/api";
 import type { ChatMessage, ChatSnapshot } from "../lib/types";
 import { agentInfo, agentMsg, attMsg, userMsg } from "../test/chatFixtures";
-import { GATE_TITLE, LiveChat } from "./LiveChat";
+import * as shell from "../lib/shell";
+import { GATE_TITLE, LiveChat, SETTINGS_LINKS } from "./LiveChat";
 import { EXPLAIN_WAIT_S } from "./chatModel";
 import { ACK_MS, type Chat, useChat } from "./useChat";
 
@@ -30,6 +31,26 @@ const load = (messages: ChatMessage[], seq = 20) =>
 const log = () => screen.getByRole("log", { name: "Чат с ассистентом" });
 
 beforeEach(() => vi.clearAllMocks());
+
+test("ссылки meet://settings/раздел: новые id и прежние (через LEGACY_SECTION) — разделы с названием", () => {
+  expect(SETTINGS_LINKS.title("ai")).toBe("Нейросеть");
+  expect(SETTINGS_LINKS.title("after")).toBe("После встречи");
+  // Прежняя ссылка агента на «Модели и анализ» остаётся кнопкой и ведёт в «Нейросеть».
+  expect(SETTINGS_LINKS.title("models")).toBe("Нейросеть");
+  expect(SETTINGS_LINKS.title("analysis")).toBe("После встречи");
+  expect(SETTINGS_LINKS.title("engine")).toBe("Распознавание");
+  expect(SETTINGS_LINKS.title("nope")).toBeNull();
+});
+
+test("ссылка агента meet://settings/models в чате — кнопка, открывает настройки по этому id", async () => {
+  vi.spyOn(shell, "inTauri").mockReturnValue(true);
+  const open = vi.spyOn(shell, "trayPanelOpen").mockResolvedValue(undefined);
+  render(<Host />);
+  load([agentMsg("m1", { text: "Нейросеть — в [Открыть настройку](meet://settings/models)." })]);
+  await userEvent.click(screen.getByRole("button", { name: "Открыть настройку: Нейросеть" }));
+  expect(open).toHaveBeenCalledWith({ section: "models" });
+  vi.restoreAllMocks();
+});
 
 test("лента — role=log с вежливыми объявлениями; в «Не отвлекать» — без объявлений", () => {
   const { rerender } = render(<Host />);

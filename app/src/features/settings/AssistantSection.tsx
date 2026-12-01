@@ -1,12 +1,12 @@
 /**
  * «Ассистент» (0.4): агент-участник встречи (профиль, как часто писать,
  * расширенные возможности) и база знаний (папка, карта, исключения); в «Тонкой
- * настройке» — живая расшифровка (окно, «Не отвлекать», прежний режим подсказок). Какая модель
- * его ведёт — в «Моделях ИИ»; запуск агента во вкладке «Агент» — в
+ * настройке» — живая расшифровка (окно, «Не отвлекать», прежний режим подсказок). Какая нейросеть
+ * его ведёт — в «Нейросети»; запуск агента во вкладке «Агент» — в
  * «Дополнительно». Куда выгружаются встречи — раздел «Экспорт».
  *
- * Сверху (0.6.2) — «Как сейчас настроено» по сохранённым настройкам; модель,
- * которая ведёт ассистента, — ссылка в «Модели и анализ».
+ * Сверху (0.6.2) — «Как сейчас настроено» по сохранённым настройкам; нейросеть,
+ * которая ведёт ассистента, — ссылка в «Нейросеть».
  */
 
 import type { Endpoint } from "../../lib/api";
@@ -15,7 +15,7 @@ import { PROFILE_LABELS, profileOf } from "../../live/profiles";
 import { Button } from "../../ui/Button";
 import { NumberField } from "./fields";
 import { LiveHintsRows } from "./LiveHintsRows";
-import { currentProvider, providerTitle, useAssistantInfo } from "./ModelsSection";
+import { PROVIDERS_LABEL, currentProvider, providerTitle, useAssistantInfo } from "./ModelsSection";
 import { KnowledgeRows, PARTICIPANT_LABEL, PROFILE_DEFAULT_LABEL, ParticipantRows } from "./ParticipantRows";
 import { FineTuning, FolderRow, NowLine, Row, SeeAlso, SettingsCard, type NowPart, type Raw, type SetFn } from "./Section";
 import { KnowledgeTip, LiveWindowTip } from "./tips";
@@ -41,7 +41,7 @@ const KB_LABEL = "База знаний для ассистента";
 
 /**
  * «Как сейчас» по сохранённым настройкам: участник или прежние подсказки,
- * какая модель ведёт, профиль, как часто пишет, база знаний.
+ * какая нейросеть ведёт, профиль, как часто пишет, база знаний.
  */
 export function assistantNow(saved: Raw, info: AssistantInfo | null): NowPart[] {
   const assist = saved.assist ?? {};
@@ -50,7 +50,7 @@ export function assistantNow(saved: Raw, info: AssistantInfo | null): NowPart[] 
   if (on) {
     const provider = currentProvider(info, saved);
     parts.push(
-      { text: provider ? `ведёт ${providerTitle(provider)}` : "ведёт модель по умолчанию", to: "Модели", section: "models" },
+      { text: provider ? `ведёт ${providerTitle(provider)}` : "ведёт нейросеть по умолчанию", to: PROVIDERS_LABEL, section: "ai" },
       { text: `профиль «${PROFILE_LABELS[profileOf(assist.profile)]}»`, to: PROFILE_DEFAULT_LABEL },
       { text: `пишет ${FREQUENCY_TEXT[String(assist.frequency)] ?? FREQUENCY_TEXT.more}`, to: "Как часто писать" },
     );
@@ -63,7 +63,7 @@ export function assistantNow(saved: Raw, info: AssistantInfo | null): NowPart[] 
 
 export function AssistantSection({ draft, saved, set, endpoint, onOpenModels }: {
   draft: Raw; saved: Raw; set: SetFn; endpoint: Endpoint;
-  /** Перейти в «Модели и анализ»; без него ссылки нет. */
+  /** Перейти в «Нейросеть»; без него ссылки нет. */
   onOpenModels?: () => void;
 }) {
   const { info } = useAssistantInfo(endpoint, saved);
@@ -74,8 +74,8 @@ export function AssistantSection({ draft, saved, set, endpoint, onOpenModels }: 
       <NowLine parts={assistantNow(saved, info)} />
       {onOpenModels && (
         <SeeAlso head>
-          Какая модель ведёт ассистента — в разделе{" "}
-          <Button variant="link" onClick={onOpenModels}>«Модели и анализ»</Button>.
+          Какая нейросеть ведёт ассистента — в разделе{" "}
+          <Button variant="link" onClick={onOpenModels}>«Нейросеть»</Button>.
         </SeeAlso>
       )}
       <SettingsCard title="Участник встречи">

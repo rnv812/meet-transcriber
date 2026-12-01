@@ -161,10 +161,10 @@ test("Claude Code — пометки «только просьба» нет", as
   expect(screen.queryByText(/исключения — только просьба/)).toBeNull();
 });
 
-test("локальная модель по умолчанию — пометка, что она не видит картинки", async () => {
+test("локальная нейросеть по умолчанию — пометка, что она не видит картинки", async () => {
   vi.mocked(api.getAssistant).mockResolvedValue(info("openai-compatible"));
   open();
-  expect(await screen.findByText("Локальная модель картинки не видит — получает только текст сообщения")).toBeInTheDocument();
+  expect(await screen.findByText("Локальная нейросеть картинки не видит — получает только текст сообщения")).toBeInTheDocument();
   expect(visionNote(null)).toBe(VISION_NOTE);
 });
 

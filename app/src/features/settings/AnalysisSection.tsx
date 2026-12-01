@@ -1,5 +1,6 @@
 /**
- * Блок «Анализ встречи» раздела «Модели и анализ» (0.6.2; 0.4 — свой раздел):
+ * «После встречи» (0.6.5; 0.6.2 — блок «Анализ встречи» раздела «Модели и
+ * анализ», 0.4 — свой раздел): сверху — «Как сейчас настроено»;
  * ставить ли анализ сам (`analysis.auto`);
  * одна таблица «Размечать / Показывать» — что анализ размечает (`analysis.*`)
  * и что из этого видно в карточке (`transcript_view.*`; прежде — раздел
@@ -12,14 +13,14 @@
  * (кроме ссылок на задачи: ключи в тексте узнаются и без анализа).
  * «Ссылки на задачи: показывать» — тот же ключ `transcript_view.jira`, что
  * «Ссылки на задачи Jira» в разделе «Экспорт и Jira». Анализ делает тот же
- * агент, что итоги, — провайдер выбирается выше в том же разделе.
+ * агент, что итоги, — нейросеть выбирается в разделе «Нейросеть».
  */
 
 import { useId } from "react";
 import { Button } from "../../ui/Button";
 import { HelpTip, TipLine } from "../../ui/HelpTip";
 import { PlayerKeysTip } from "../card/PlayerKeysTip";
-import { ChangedMark, SeeAlso, Segmented, SettingsCard, Switch, type Raw, type SetFn } from "./Section";
+import { ChangedMark, NowLine, SeeAlso, Segmented, SettingsCard, Switch, type NowPart, type Raw, type SetFn } from "./Section";
 
 /** Строка таблицы: подпись, ключ в `analysis` (размечать) и в `transcript_view` (показывать). */
 export type MarkShowItem = {
@@ -65,7 +66,7 @@ export function AnalysisTip() {
         делит встречу на главы и отмечает то, на что стоит обратить внимание.
       </TipLine>
       <TipLine>
-        Анализ делает модель по умолчанию — та же, что составляет итоги (раздел «Модели и анализ»). Встречи короче минимальной
+        Анализ делает нейросеть по умолчанию — та же, что составляет итоги (раздел «Нейросеть»). Встречи короче минимальной
         длительности звонка (раздел «Автозапись») и записи, которые ещё идут, автоматически не анализируются.
       </TipLine>
       <TipLine>Повторить анализ можно в карточке записи: «Ещё действия» → «Переанализировать».</TipLine>
@@ -108,7 +109,7 @@ export function MarkupTip() {
         карточке» выбирает, что из размеченного видно в карточке записи.
       </TipLine>
       <TipLine>
-        Выключенное в «Размечать» у модели не запрашивается — показывать нечего. Исключение — ссылки на задачи:
+        Выключенное в «Размечать» у нейросети не запрашивается — показывать нечего. Исключение — ссылки на задачи:
         ключи вида ABC-123 в тексте становятся ссылками и без разметки.
       </TipLine>
       <TipLine>Пока анализа нет, расшифровка и плеер выглядят как обычно.</TipLine>
@@ -201,29 +202,53 @@ export function PlayerRows({ draft, set }: { draft: Raw; set: SetFn }) {
   );
 }
 
-export function AnalysisSection({ draft, set, onOpenJira }: {
+const ANALYSIS_LABEL = "Анализировать встречу после расшифровки";
+const IMPROVE_LABEL = "Улучшать расшифровку автоматически после распознавания";
+const AUTO_TITLE_LABEL = "Придумывать название встречи";
+
+/** «Как сейчас» по сохранённым настройкам: анализ, улучшение расшифровки и название. */
+export function afterNow(saved: Raw): NowPart[] {
+  return [
+    { text: saved.analysis?.auto !== false ? "анализ после расшифровки" : "без анализа после расшифровки", to: ANALYSIS_LABEL },
+    { text: saved.analysis?.improve_auto === true ? "улучшение расшифровки само" : "улучшение расшифровки по кнопке", to: IMPROVE_LABEL },
+    { text: saved.assistant?.auto_title ? "название ставится само" : "название по кнопке", to: AUTO_TITLE_LABEL },
+  ];
+}
+
+export function AnalysisSection({ draft, saved, set, onOpenJira, onOpenAi }: {
   draft: Raw; set: SetFn;
+  /** Сохранённые настройки — для строки «Как сейчас»; нет — строки нет. */
+  saved?: Raw;
   /** Перейти к блоку «Jira» в «Экспорте и Jira» (адрес и проекты); без него ссылки нет. */
   onOpenJira?: () => void;
+  /** Перейти в «Нейросеть» (какая нейросеть делает анализ); без него ссылки нет. */
+  onOpenAi?: () => void;
 }) {
   const v = (k: string) => draft.analysis?.[k];
   const on = (k: string) => v(k) !== false;
   return (
     <>
+      {saved && <NowLine parts={afterNow(saved)} />}
+      {onOpenAi && (
+        <SeeAlso head>
+          Какая нейросеть делает анализ, итоги и название — в разделе{" "}
+          <Button variant="link" onClick={onOpenAi}>«Нейросеть»</Button>.
+        </SeeAlso>
+      )}
       <SettingsCard title="Анализ после расшифровки" block="analysis">
         <p className="muted sdesc">
           Агент размечает расшифровку: важное, главы, наблюдения. Анализ делает тот же агент, что составляет итоги.
         </p>
-        <Switch label="Анализировать встречу после расшифровки" help={<AnalysisTip />}
+        <Switch label={ANALYSIS_LABEL} help={<AnalysisTip />}
           hint={v("consent") === "pending"
-            ? "После обновления выключено, пока вы не решите. Текст встречи отправляется выбранной модели"
-            : "Анализ ставится сам, когда расшифровка готова. Текст встречи отправляется выбранной модели. "
+            ? "После обновления выключено, пока вы не решите. Текст встречи отправляется выбранной нейросети"
+            : "Анализ ставится сам, когда расшифровка готова. Текст встречи отправляется выбранной нейросети. "
               + "Повторить анализ можно в карточке записи"}
           value={on("auto")} onChange={(x) => set("analysis", "auto", x)} />
       </SettingsCard>
       <SettingsCard title="Разметка">
         <p className="muted sdesc amark__intro">
-          Выключенное в «Размечать» не запрашивается у модели и не показывается в карточке. <MarkupTip />
+          Выключенное в «Размечать» не запрашивается у нейросети и не показывается в карточке. <MarkupTip />
         </p>
         <MarkShowTable draft={draft} set={set} />
         {onOpenJira && (
@@ -236,16 +261,16 @@ export function AnalysisSection({ draft, set, onOpenJira }: {
         <PlayerRows draft={draft} set={set} />
       </SettingsCard>
       <SettingsCard title="Улучшение расшифровки">
-        <Switch label="Улучшать расшифровку автоматически после распознавания" help={<ImproveTip />}
+        <Switch label={IMPROVE_LABEL} help={<ImproveTip />}
           hint="ИИ сам готовит список исправлений терминов; текст меняется, только когда вы примените выбранное"
           value={draft.analysis?.improve_auto === true} onChange={(x) => set("analysis", "improve_auto", x)} />
       </SettingsCard>
       <SettingsCard title="Название и категория">
         <Switch label="Название встречи"
-          hint={"Модель предлагает название по содержанию встречи. Ставится само, только если включено "
+          hint={"Нейросеть предлагает название по содержанию встречи. Ставится само, только если включено "
             + "«Придумывать название встречи»; иначе — по кнопке «Предложить название» в карточке"}
           value={on("title")} onChange={(x) => set("analysis", "title", x)} />
-        <Switch label="Придумывать название встречи" help={<AutoTitleTip />}
+        <Switch label={AUTO_TITLE_LABEL} help={<AutoTitleTip />}
           hint="Название из анализа или итогов ставится само; заданные вами названия не меняются"
           value={Boolean(draft.assistant?.auto_title)} onChange={(x) => set("assistant", "auto_title", x)} />
         <Switch label="Определять категорию автоматически"

@@ -25,8 +25,8 @@ const TICK_MS = 1000;
 const ERROR_MS = 6000;
 export const NO_PROVIDER = "Подключите Claude Code, Codex или OpenCode в настройках";
 const START_FAILED = "Не удалось запустить ассистента";
-/** Подключение модели — раздел «Модели ИИ» настроек. */
-const MODELS_SECTION = "models";
+/** Подключение нейросети — раздел «Нейросеть» настроек. */
+const MODELS_SECTION = "ai";
 
 /** Куда ведут ссылки панели: окно Meet, его запись или раздел настроек. */
 export type OpenTarget = { recording?: string; section?: string };

@@ -5,7 +5,8 @@
  * в окне его нет.
  *
  * Блок «Движок и модели» внизу «Распознавания» (EngineSection; 0.6.2, прежде —
- * свой раздел): состояние движка, где хранить, загрузка моделей и их папки.
+ * свой раздел): состояние движка, где хранить, «Модели речи на компьютере»
+ * (загрузка моделей распознавания и их папки).
  * Выбор движка и модели — выше в том же разделе, токен Hugging Face — в
  * «Спикерах», мастер — в «Общем».
  */
@@ -94,7 +95,7 @@ export function EngineSection({ endpoint, draft, onReinstall, onOpenSpeakers }: 
       <SettingsCard title="Хранение">
         <StoragePane endpoint={endpoint} />
       </SettingsCard>
-      <SettingsCard title="Модели распознавания">
+      <SettingsCard title="Модели речи на компьютере">
         <ModelsPane endpoint={endpoint} usage={modelUsage(draft, IS_MAC)} />
         <SeeAlso>
           Токен Hugging Face для закрытых моделей — в разделе{" "}

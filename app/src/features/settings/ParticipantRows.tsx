@@ -66,7 +66,7 @@ const DENY_BY_PROMPT: Record<string, string> = { codex: "Codex", opencode: "Open
 const VISION: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
 const LABELS: Record<string, string> = {
   "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", agy: "Antigravity CLI",
-  "openai-compatible": "Локальная модель",
+  "openai-compatible": "Локальная нейросеть",
 };
 export const PARTICIPANT_LABEL = "Ассистент — участник встречи";
 export const KB_MAP_LABEL = "Показывать ассистенту карту: базу знаний и прошлые встречи группы";
@@ -75,7 +75,7 @@ export const VOICE_BUTTONS_LABEL = "Нажимать кнопки ассисте
 export const VOICE_BUTTONS_HINT = "Скажите вслух надпись кнопки под последним сообщением (в течение 30 с) — "
   + "Meet нажмёт её через 10 с, отменить можно в чате. Слушается только ваш микрофон";
 /** Модель неизвестна — общая строка о картинках. */
-export const VISION_NOTE = "Картинки видят Claude Code и Codex; OpenCode, Antigravity CLI и локальная модель получают "
+export const VISION_NOTE = "Картинки видят Claude Code и Codex; OpenCode, Antigravity CLI и локальная нейросеть получают "
   + "только текст сообщения";
 
 /** О картинках — только про модель, которая ведёт ассистента; неизвестна — общая строка. */
@@ -140,7 +140,7 @@ function FreedomTip({ provider }: { provider: string | null }) {
   return (
     <HelpTip label="Что дают расширенные возможности" title={FREEDOM_LABEL}>
       <TipLine>
-        Ассистент получает всё, что умеет модель на этом компьютере: файлы вне встречи (например,
+        Ассистент получает всё, что умеет нейросеть на этом компьютере: файлы вне встречи (например,
         «Загрузки»), веб, ваши MCP-серверы с вашими доступами и команды. Он спрашивает вас кнопками: «Я тоже гляну
         этот файл?», «Проверить задачу ABC-123 в Jira?».
       </TipLine>

@@ -1,9 +1,10 @@
 /**
  * Настройки: слева меню — заголовок «Настройки», поиск, шесть групп («Общее»,
- * «Запись», «Расшифровка», «ИИ», «Встречи», «Система») и 13 разделов
- * (0.6.2; в 0.4 — 17: «Оформление» и «Приложение» сведены в «Общее», «Движок и
- * модели» — в «Распознавание», «Анализ встречи» — в «Модели и анализ», «Jira» —
- * в «Экспорт и Jira»; ключи настроек прежние); справа — колонка раздела (по
+ * «Запись», «Расшифровка», «ИИ», «Встречи», «Система») и 14 разделов
+ * (0.6.5; в 0.4 — 17: «Оформление» и «Приложение» сведены в «Общее», «Движок и
+ * модели» — в «Распознавание», «Jira» — в «Экспорт и Jira»; в 0.6.5 «Модели и
+ * анализ» разделён на «Нейросеть» и «После встречи»; ключи настроек
+ * прежние); справа — колонка раздела (по
  * центру, не шире 760 px; шапка с
  * «Сохранить» и строкой «см. также» — над той же колонкой), внутри —
  * подгруппы-карточки. Плотность обычная: строки, поля и кнопки — 32 px по
@@ -26,9 +27,9 @@
  * список опций, которые вернутся, и кладёт умолчания в черновик; пишет их
  * обычное «Сохранить».
  *
- * Прежние id разделов (глубокие ссылки трея, карточек, оболочки) ведут в новые
- * через `LEGACY_SECTION`; если прежний раздел стал блоком, окно прокручивает к
- * нему (`data-block` у первой карточки блока).
+ * Прежние id разделов (глубокие ссылки трея, карточек, оболочки, агента) ведут
+ * в новые через `LEGACY_SECTION` (`settingsIndex.ts`); если прежний раздел стал
+ * блоком, окно прокручивает к нему (`data-block` у первой карточки блока).
  *
  * Над меню — «Поиск по настройкам» (SettingsSearch, Ctrl+F): выдача вместо
  * меню; выбор открывает раздел, раскрывает «Тонкую настройку» (если строка в
@@ -84,7 +85,7 @@ import {
 } from "./Section";
 import { SettingsSearch } from "./SettingsSearch";
 import {
-  type BlockId, MENU, MENU_GROUPS, SETTINGS_INDEX, type SectionId, type SettingsEntry, sectionKeys, sectionTitle,
+  type BlockId, MENU, MENU_GROUPS, SETTINGS_INDEX, type SectionId, type SettingsEntry, placeOf, sectionKeys, sectionTitle,
 } from "./settingsIndex";
 import { SoundSection } from "./SoundSection";
 import { SpeakersSection } from "./SpeakersSection";
@@ -92,50 +93,7 @@ import "./settings.css";
 
 export { modelUsage } from "./AsrSection";
 export type { SectionId } from "./settingsIndex";
-
-/** Куда ведёт ссылка на настройки: раздел и, если нужно, блок в нём («asr#engine»). */
-type Place = SectionId | `${SectionId}#${BlockId}`;
-
-/**
- * Id разделов 0.3.7 и 0.4 → место в 13 разделах 0.6.2 (раздел#блок): глубокие
- * ссылки трея (`{section:"assistant"}`), карточек (`onOpenSettings(...)`),
- * `StorageNotices` (`"engine"`) и событие оболочки `open-section` продолжают
- * работать. «app» — прежнее «Приложение»: теперь блок в «Общем» (раздел с тем
- * же id из меню открывается сверху).
- */
-export const LEGACY_SECTION: Record<string, Place> = {
-  appearance: "app#appearance",
-  app: "app#app",
-  recording: "app#app",
-  sound: "sound",
-  auto: "auto",
-  asr: "asr",
-  engine: "asr#engine",
-  export: "export",
-  jira: "export#jira",
-  assistant: "assistant",
-  analysis: "models#analysis",
-  categories: "categories",
-  markup: "models#analysis",
-  diagnostics: "diagnostics",
-  about: "about",
-  advanced: "advanced",
-};
-
-const BLOCKS: readonly string[] = ["appearance", "app", "engine", "analysis", "jira"] satisfies BlockId[];
-
-/**
- * Место по id: прежний id (LEGACY_SECTION), id раздела или «раздел#блок»;
- * неизвестный — undefined.
- */
-function placeOf(id: string | undefined): { section: SectionId; block: BlockId | null } | undefined {
-  if (!id) return undefined;
-  const place: string = Object.hasOwn(LEGACY_SECTION, id) ? LEGACY_SECTION[id]! : id;
-  const [name, block] = place.split("#");
-  const section = MENU.find((m) => m.id === name)?.id;
-  if (!section) return undefined;
-  return { section, block: block && BLOCKS.includes(block) ? block as BlockId : null };
-}
+export { LEGACY_SECTION } from "./settingsIndex";
 
 const NO_DRAFT: SectionId[] = ["diagnostics", "about"];
 
@@ -159,13 +117,13 @@ export function sectionsOf(group: string, key: string): SectionId[] {
       if (["voice_threshold", "overlap", "fast_diarization", "mic_speakers", "mic_dedupe"].includes(key)) return ["speakers"];
       return key === "replacements" ? ["dictionary"] : ["asr"];
     case "export": return ["export"];
-    case "llm": return ["models"];
+    case "llm": return ["ai"];
     case "assist": return ["assistant"];
     case "agent": return ["advanced"];
-    case "assistant": return key === "auto_title" ? ["models"] : ["assistant"];
-    case "analysis": return ["models"];
+    case "assistant": return key === "auto_title" ? ["after"] : ["assistant"];
+    case "analysis": return ["after"];
     case "categories": return ["categories"];
-    case "transcript_view": return key === "jira" ? ["models", "export"] : ["models"];
+    case "transcript_view": return key === "jira" ? ["after", "export"] : ["after"];
     case "integrations": return key.startsWith("jira") ? ["export"] : ["advanced"];
     case "hooks": return ["advanced"];
     default: return [];
@@ -675,14 +633,16 @@ export function SettingsPane({ endpoint, recordingsDir, initial, initialTick, on
             <SpeakersSection draft={draft} saved={settings ?? {}} set={set} endpoint={endpoint} />
           ) : section === "dictionary" ? (
             <DictionarySection draft={draft} set={set} endpoint={endpoint} />
-          ) : section === "models" ? (
+          ) : section === "ai" ? (
             <ModelsSection draft={draft} saved={settings ?? {}} set={set} endpoint={endpoint}
-              jump={jump ? { label: jump.entry.label, tick: jump.tick } : null}>
-              <AnalysisSection draft={draft} set={set} onOpenJira={() => openBlock("export", "jira")} />
-            </ModelsSection>
+              jump={jump ? { label: jump.entry.label, tick: jump.tick } : null}
+              onOpenAfter={() => setSection("after")} />
+          ) : section === "after" ? (
+            <AnalysisSection draft={draft} saved={settings ?? {}} set={set}
+              onOpenJira={() => openBlock("export", "jira")} onOpenAi={() => setSection("ai")} />
           ) : section === "assistant" ? (
             <AssistantSection draft={draft} saved={settings ?? {}} set={set} endpoint={endpoint}
-              onOpenModels={() => setSection("models")} />
+              onOpenModels={() => setSection("ai")} />
           ) : section === "categories" ? (
             <SettingsCard>
               <CategoriesSection value={draft.categories} onChange={setCategories} endpoint={endpoint} />
