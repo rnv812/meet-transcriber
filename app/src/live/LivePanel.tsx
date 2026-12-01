@@ -422,15 +422,12 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
   // Реплика свёрнутой строки: текст, который ещё произносится (поток GigaAM-v4,
   // свежая дорожка), иначе последняя итоговая.
   const said = live.partial?.at(-1);
-  const lastLine = said ? (
-    <Truncate className="live-last__text live-last__partial" text={`${said.speaker ? `${said.speaker}: ` : ""}${said.text}`}>
-      {said.speaker && <span className="live-feed__who">{said.speaker}</span>}
-      <span>{said.text}</span>
-    </Truncate>
-  ) : last ? (
-    <Truncate className="live-last__text muted" text={`${last.speaker ? `${last.speaker}: ` : ""}${last.text}`}>
-      {last.speaker && <span className="live-feed__who">{last.speaker}</span>}
-      <span>{last.text}</span>
+  const spoken = said ?? last;
+  const lastLine = spoken ? (
+    <Truncate className={said ? "live-last__text live-last__partial" : "live-last__text muted"}
+      text={`${spoken.speaker ? `${spoken.speaker}: ` : ""}${spoken.text}`}>
+      {spoken.speaker && <span className="live-feed__who">{spoken.speaker}</span>}
+      <span>{spoken.text}</span>
     </Truncate>
   ) : null;
   // Свёрнутая строка: последнее сообщение агента, самая важная подсказка или реплика.

@@ -872,21 +872,39 @@ def _choose_mac(cfg) -> Choice:
     return Choice("gigaam", "cpu", cfg.gigaam_model)
 
 
+# Почему запись не на русском не идёт в Multilingual-v2 (multilingual_refusal).
+MULTI_NOT_CHOSEN = "not_chosen"
+MULTI_LANGUAGE = "language"
+MULTI_MISSING = "missing"
+
+
+def multilingual_refusal(cfg, language: str) -> str | None:
+    """Годится ли GigaAM Multilingual-v2 для записи на языке `language`
+    (`cfg` — настройки `asr`): None — годится; иначе причина: не выбрана для
+    записей не на русском (`asr.foreign_model`, MULTI_NOT_CHOSEN), язык не из
+    её списка (MULTI_LANGUAGE), нет пакета GigaAM в движке или модель не
+    скачана (MULTI_MISSING). Проверки — по порядку, до первой неудачной."""
+    from meet import gigaam_asr
+
+    if getattr(cfg, "foreign_model", None) != gigaam_asr.MULTILINGUAL_MODEL:
+        return MULTI_NOT_CHOSEN
+    if language not in gigaam_asr.MULTILINGUAL_LANGUAGES:
+        return MULTI_LANGUAGE
+    if not gigaam_asr.installed() or not gigaam_asr.downloaded(gigaam_asr.MULTILINGUAL_MODEL):
+        return MULTI_MISSING
+    return None
+
+
 def _multilingual(cfg, language: str) -> bool:
     """Запись не на русском распознаёт GigaAM Multilingual-v2: она выбрана для
     таких записей (`asr.foreign_model`), язык — из её списка, пакет GigaAM в
     движке и модель скачана. Иначе — Whisper, как раньше."""
-    from meet import gigaam_asr
-
-    if getattr(cfg, "foreign_model", None) != gigaam_asr.MULTILINGUAL_MODEL:
-        return False
-    if language not in gigaam_asr.MULTILINGUAL_LANGUAGES:
+    refusal = multilingual_refusal(cfg, language)
+    if refusal == MULTI_LANGUAGE:
         print(f"язык записи {language} Multilingual-v2 не знает — распознаёт Whisper")
-        return False
-    if not gigaam_asr.installed() or not gigaam_asr.downloaded(gigaam_asr.MULTILINGUAL_MODEL):
+    elif refusal == MULTI_MISSING:
         print("Multilingual-v2 не скачана — распознаёт Whisper")
-        return False
-    return True
+    return refusal is None
 
 
 def choose(path: Path | None = None, *, detect=None) -> Choice:

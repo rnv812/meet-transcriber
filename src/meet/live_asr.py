@@ -724,8 +724,7 @@ def _multilingual_live(cfg, language: str, whisper, log):
     from meet import asr, gigaam_asr
 
     name = gigaam_asr.MULTILINGUAL_MODEL
-    if (getattr(cfg.asr, "foreign_model", None) == name and language in gigaam_asr.MULTILINGUAL_LANGUAGES
-            and gigaam_asr.installed() and gigaam_asr.downloaded(name)):
+    if asr.multilingual_refusal(cfg.asr, language) is None:
         device = asr.resolve_device(cfg.asr.device)
         return MultilingualLive(name, device, language=language, fallback=whisper, log=log)
     log(f"живой режим: язык распознавания «{language}» — распознаёт Whisper")

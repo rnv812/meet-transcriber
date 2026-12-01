@@ -13,26 +13,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answerV4Offer, getV4Offer, type Endpoint, type V4Offer } from "../../lib/api";
 import { errorText } from "../../lib/format";
-import { downloadDetail, jobFraction } from "../../lib/progress";
 import { jobActive, useTrackedJobs } from "../../state/useTrackedJob";
 import { Button } from "../../ui/Button";
-import { ProgressBar } from "../../ui/ProgressBar";
+import { DownloadProgress } from "../../ui/DownloadProgress";
 import { Toast, ToastAnnouncer } from "../../ui/Toast";
+import { sizeText } from "../settings/LocalModelRows";
 import "./v4-offer.css";
+
+/** «464 МБ» / «1,5 ГБ» — размер загрузки (тот же формат, что у локальных моделей). */
+export { sizeText };
 
 export const V4_OFFER_TEXT = "Новая модель распознавания GigaAM-v4: по замерам Сбера ошибок примерно на треть меньше";
 export const V4_DONE_TEXT = "Расшифровки идут на GigaAM-v4";
 /** Сколько висит уведомление об успехе (пока на нём указатель или фокус — не закрывается). */
 export const V4_TOAST_MS = 8000;
-
-const MB = 1024 ** 2;
-const GB = 1024 ** 3;
-
-/** «464 МБ» / «1,5 ГБ» — размер загрузки. */
-export function sizeText(bytes: number): string {
-  if (bytes >= GB) return `${(bytes / GB).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ГБ`;
-  return `${Math.max(1, Math.round(bytes / MB))} МБ`;
-}
 
 export function V4OfferPlaque({ endpoint }: { endpoint: Endpoint | null }) {
   return endpoint ? <Plaque endpoint={endpoint} /> : null;
@@ -116,11 +110,7 @@ function Plaque({ endpoint }: { endpoint: Endpoint }) {
       </span>
       {loading && job && (
         <div className="v4-offer__progress">
-          <ProgressBar value={jobFraction(job)} stageKey={job.id} size="sm"
-            label={job.state === "queued" ? "В очереди" : "Скачивается"}
-            extrapolate={job.state === "running"} cap={job.cap ?? 0.99}
-            detail={downloadDetail(job) ?? "Окно можно закрыть — загрузка продолжится"}
-            ariaLabel="Загрузка GigaAM-v4" />
+          <DownloadProgress job={job} ariaLabel="Загрузка GigaAM-v4" />
         </div>
       )}
       {error && !loading && <div className="v4-offer__error" role="alert">Не удалось скачать: {error}</div>}

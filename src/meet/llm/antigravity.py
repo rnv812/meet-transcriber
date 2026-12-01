@@ -1194,8 +1194,8 @@ def login_status(exe: str) -> tuple[bool, str | None]:
     """Есть ли вход в agy для Meet — без модели: `initialize` и `session/new`
     в своей папке данных (без входа — -32000 «Authentication required»);
     созданный сеанс закрывается и удаляется. → (True, None) или (False, текст)."""
-    result, error, _auth = _probe_session(exe)
-    return (True, None) if result is not None else (False, error)
+    state, error = login_state(exe)
+    return state is True, error
 
 
 def login_state(exe: str) -> tuple[bool | None, str | None]:

@@ -302,6 +302,7 @@ def _mac_users(now: "float | None" = None) -> "list | None":
     if cached is not None and now - cached[0] < MAC_POLL_S:
         return cached[1]
     if not _mac_program_running():
+        _mac_users_cache = (now, [])
         return []
     from meet import audiotap
 
@@ -489,18 +490,9 @@ class Signals:
         self.require_site = bool(require_site)
         self.sites = list(sites)
         self.min_mic_s = float(min_mic_s)
-        # Начавшийся звонок в браузере: держится, пока этот браузер слушает
-        # микрофон или что-то играет (см. _browser_continues).
-        self._browser_live: "dict | None" = None
-        self._mic_since: dict[str, float] = {}
-        self._browser_render = None
-        self._browser_render_at = None
         self.render_period = render_period
         self.log = log
-        self._render = None
-        self._render_at = None
-        self.browser_call: "dict | None" = None
-        self.browser_note: "str | None" = None
+        self._reset_call_state()
         # macOS: о запасном опросе уже сказано в журнале этого слежения.
         self._mac_noted = False
 
@@ -528,14 +520,20 @@ class Signals:
         звонке — следующее слежение начнётся с чистого листа."""
         if plat.is_macos():
             mac_watch_close()
-        self._browser_live = None
-        self._mic_since = {}
+        self._reset_call_state()
+
+    def _reset_call_state(self) -> None:
+        """Всё о текущем звонке — как до первого опроса."""
+        # Начавшийся звонок в браузере: держится, пока этот браузер слушает
+        # микрофон или что-то играет (см. _browser_continues).
+        self._browser_live: "dict | None" = None
+        self._mic_since: dict[str, float] = {}
         self._browser_render = None
         self._browser_render_at = None
         self._render = None
         self._render_at = None
-        self.browser_call = None
-        self.browser_note = None
+        self.browser_call: "dict | None" = None
+        self.browser_note: "str | None" = None
 
     def read(self, now: float) -> "tuple[bool, bool | None, bool | None]":
         if plat.is_macos():

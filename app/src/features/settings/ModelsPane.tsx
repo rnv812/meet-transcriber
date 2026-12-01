@@ -5,12 +5,11 @@ import {
 import { errorText } from "../../lib/format";
 import { inTauri, retryGigaamInstall } from "../../lib/shell";
 import { jobActive, useTrackedJobs } from "../../state/useTrackedJob";
-import { downloadDetail, jobFraction } from "../../lib/progress";
 import type { Job } from "../../lib/types";
 import { Button } from "../../ui/Button";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Loading } from "../../ui/Loading";
-import { ProgressBar } from "../../ui/ProgressBar";
+import { DownloadProgress } from "../../ui/DownloadProgress";
 import { Tip } from "../../ui/Tip";
 import { ModelsFolder } from "./ModelsFolder";
 import { PathText, Row } from "./Section";
@@ -91,11 +90,7 @@ function ModelRow({ model, job, removing, canDownload, usage, confirming, onDown
       </div>
       {loading && mine && (
         <div className="model-row__progress">
-          <ProgressBar value={jobFraction(mine)} stageKey={mine.id} size="sm"
-            label={mine.state === "queued" ? "В очереди" : "Скачивается"}
-            extrapolate={mine.state === "running"} cap={mine.cap ?? 0.99}
-            detail={downloadDetail(mine) ?? "Окно можно закрыть — загрузка продолжится"}
-            ariaLabel={`Загрузка модели ${model.title}`} />
+          <DownloadProgress job={mine} ariaLabel={`Загрузка модели ${model.title}`} />
         </div>
       )}
       {mine?.state === "failed" && <p className="error model-row__progress">{mine.error}</p>}
