@@ -243,3 +243,16 @@ test("0.5: кнопка ассистента — только во время з
   await openMenu();
   expect(screen.queryByRole("menuitem", { name: /ассистент/i })).toBeNull();
 });
+
+test("ассистент готов, а распознавание и агент догружаются — это видно в подсказке; ошибка — с причиной", () => {
+  const loading = (o: object) => ({ ...live({ active: true, ready: true, attached: true }), loading: o }) as LiveStatus;
+  const { rerender } = render(<RecordingBadge endpoint={ep}
+    snapshot={recording(loading({ asr: { state: "loading" }, agent: { state: "loading" } }))} />);
+  expect(status()).toHaveTextContent("· ассистент");
+  expect(status()).toHaveTextContent("Ассистент догружает: распознавание, агент");
+  rerender(<RecordingBadge endpoint={ep} snapshot={recording(loading({
+    asr: { state: "ready" }, agent: { state: "error", error: "вход в Claude Code не выполнен" } }))} />);
+  expect(status()).toHaveTextContent("Агент не подключился: вход в Claude Code не выполнен");
+  rerender(<RecordingBadge endpoint={ep} snapshot={recording(loading({ asr: { state: "ready" }, agent: { state: "ready" } }))} />);
+  expect(status()).not.toHaveTextContent(/догружает|не подключился/);
+});

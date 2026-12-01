@@ -214,7 +214,7 @@ test("свёрнутая: догоняет начало встречи — хо�
   expect(screen.getByRole("status")).toHaveTextContent("Запись не прерывается");
 });
 
-test("не запустился: карточка-предупреждение, «Повторить» — снова старт, «Открыть настройки» — «Модели ИИ»", async () => {
+test("не запустился: карточка-предупреждение, «Повторить» — снова старт, «Открыть настройки» — «Нейросеть»", async () => {
   vi.mocked(liveStart).mockResolvedValue({ ok: true, ...status({ active: false, starting: true }) });
   render(<LivePanel endpoint={ep} />);
   act(() => bus().emit("state", snap(status({ active: false, error: "Claude Code не найден", ended_by: "crash" }))));
@@ -226,7 +226,7 @@ test("не запустился: карточка-предупреждение, 
   expect(liveStart).toHaveBeenCalledWith(ep, {});
   expect(liveAttach).not.toHaveBeenCalled();
   await userEvent.click(within(alert).getByRole("button", { name: "Открыть настройки" }));
-  expect(trayPanelOpen).toHaveBeenCalledWith({ section: "models" });
+  expect(trayPanelOpen).toHaveBeenCalledWith({ section: "ai" });
 });
 
 test("не запустилась временная встреча: «Повторить» начинает снова временную, а не сохраняемую", async () => {
@@ -272,4 +272,18 @@ test("startFailed: только кончившийся сбоем запуск �
   expect(startFailed(status({ active: true, error: "x", ended_by: "crash" }))).toBe(false);
   expect(startFailed(status({ active: false, error: null, ended_by: "crash" }))).toBe(false);
   expect(startFailed(null)).toBe(false);
+});
+
+test("свёрнутая: что ещё грузится и что не загрузилось — в строке состояния шапки", () => {
+  render(<LivePanel endpoint={ep} />);
+  act(() => bus().emit("state", snap(status({ ready: true }))));
+  act(() => liveStream().emit("state", { ...liveState, loading: { asr: { state: "loading" }, agent: { state: "loading" } } }));
+  expect(head()).toHaveTextContent("Загружается: распознавание, агент");
+  expect(screen.getByText("Распознавание загружается, текст появится, когда модель будет готова")).toBeInTheDocument();
+  act(() => liveStream().emit("state", {
+    ...liveState, loading: { asr: { state: "ready" }, agent: { state: "error", error: "вход в Claude Code не выполнен" } },
+  }));
+  expect(head()).toHaveTextContent("Агент не подключился: вход в Claude Code не выполнен");
+  act(() => liveStream().emit("state", { ...liveState, loading: { asr: { state: "ready" }, agent: { state: "ready" } } }));
+  expect(head()).not.toHaveTextContent(/Загружается|не подключился/);
 });

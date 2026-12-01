@@ -405,15 +405,39 @@ def opencode_model_listed(path: str, model: str, proxy: str | None = None) -> tu
 def logged_in(name: str, path: str) -> tuple[bool, str | None]:
     """Вошёл ли пользователь в CLI провайдера. (True, None) или (False, текст)."""
     if name == "opencode":
-        # Без запуска OpenCode: по его файлу входов (путь `path` не нужен).
-        if opencode_auth_present():
-            return True, None
-        return False, f"{OPENCODE_NO_LOGIN} (нет записей в {opencode_auth_file()})"
+        return _opencode_login()
     if name == "agy":
         # Без модели: `agy acp` — `initialize` и `session/new` в папке данных Meet.
         from meet.llm import antigravity
 
         return antigravity.login_status(path)
+    state, text = _cli_login(name, path)
+    return state is True, text
+
+
+def login_state(name: str, path: str) -> tuple[bool | None, str | None]:
+    """Вход в CLI провайдера без вызова модели, с ответом о входе отдельно от
+    сбоя самой проверки (старт ассистента): (True, None) — вошёл; (False,
+    текст) — CLI ответил, что входа нет; (None, текст) — проверка не удалась
+    (таймаут, CLI не запустился, ответ без сведений о входе)."""
+    if name == "opencode":
+        return _opencode_login()
+    if name == "agy":
+        from meet.llm import antigravity
+
+        return antigravity.login_state(path)
+    return _cli_login(name, path)
+
+
+def _opencode_login() -> tuple[bool, str | None]:
+    # Без запуска OpenCode: по его файлу входов (путь к CLI не нужен).
+    if opencode_auth_present():
+        return True, None
+    return False, f"{OPENCODE_NO_LOGIN} (нет записей в {opencode_auth_file()})"
+
+
+def _cli_login(name: str, path: str) -> tuple[bool | None, str | None]:
+    """`codex login status` / `claude auth status --json` → см. `login_state`."""
     if name == "codex":
         cmd = [path, "login", "status"]
         env = None
@@ -427,7 +451,7 @@ def logged_in(name: str, path: str) -> tuple[bool, str | None]:
     try:
         code, raw_out, raw_err = run_tree(cmd, timeout=20, env=env)
     except (OSError, subprocess.SubprocessError) as e:
-        return False, f"{type(e).__name__}: {e}"
+        return None, f"{type(e).__name__}: {e}"
     out = raw_out.decode("utf-8", errors="replace").strip()
     err = raw_err.decode("utf-8", errors="replace").strip()
     if name == "claude-code":
@@ -441,7 +465,8 @@ def logged_in(name: str, path: str) -> tuple[bool, str | None]:
         if isinstance(status, dict):
             # Сам JSON не показываем: в нём почта и организация.
             return False, "вход в Claude Code не выполнен (claude auth login)"
-        return False, _tail(err or out) or f"код выхода {code}"
+        return None, _tail(err or out) or f"код выхода {code}"
     if code == 0:
         return True, None
+    # `codex login status` отвечает о входе кодом выхода.
     return False, _tail(err or out) or f"код выхода {code}"

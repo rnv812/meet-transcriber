@@ -613,3 +613,12 @@ def test_turn_without_text_is_an_empty_answer_error(monkeypatch, tmp_path):
     reply = h.run("EMPTY", level=consent.NONE)
     assert reply.error == EMPTY_ERROR and not reply.text
 
+
+
+def test_login_state_tells_a_missing_login_from_a_failed_probe(monkeypatch):
+    monkeypatch.setattr(agy, "_probe_session", lambda exe, proxy=None: (None, "войдите: agy acp --login", True))
+    assert agy.login_state("C:/agy.exe") == (False, "войдите: agy acp --login")
+    monkeypatch.setattr(agy, "_probe_session", lambda exe, proxy=None: (None, "Antigravity CLI не ответил (agy acp)", False))
+    assert agy.login_state("C:/agy.exe") == (None, "Antigravity CLI не ответил (agy acp)")
+    monkeypatch.setattr(agy, "_probe_session", lambda exe, proxy=None: ({"sessionId": "s"}, None, False))
+    assert agy.login_state("C:/agy.exe") == (True, None)

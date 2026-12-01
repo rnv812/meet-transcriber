@@ -849,7 +849,11 @@ class LiveEngine:
     def flush_tail(self) -> bool:
         """Перед вопросом ассистенту: распознать ещё не распознанный хвост
         речи. Окно распознаётся прямо сейчас — не ждём его: ответ берёт уже
-        готовые реплики. → True — хвост распознан."""
+        готовые реплики. → True — хвост распознан. Модель ещё грузится
+        (поэтапный старт до `begin()`) — ничего не трогаем: звук ждёт в
+        очереди, `begin()` распознает его целиком."""
+        if self._staged and not self._asr_ready:
+            return False
         if not self._window_lock.acquire(blocking=False):
             return False
         try:

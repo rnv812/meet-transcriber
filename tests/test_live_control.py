@@ -195,6 +195,15 @@ if mode in ("staged", "stall", "crash-loading"):
         note("stopped_before_ready")
     else:
         publish(ready=True, capturing=True)
+elif mode == "loading":
+    # Готов сразу со звуком, распознавание и агент догружаются после (`loading`).
+    publish(ready=True, capturing=True, loading={"asr": {"state": "loading"}, "agent": {"state": "loading"}})
+    gate("asr")
+    publish(ready=True, capturing=True, loading={"asr": {"state": "ready"}, "agent": {"state": "loading"}})
+    gate("agent")
+    publish(ready=True, capturing=True, loading={
+        "asr": {"state": "ready"},
+        "agent": {"state": "error", "error": "вход в Claude Code не выполнен (claude auth login)"}})
 else:
     publish()
 note("published")
@@ -398,7 +407,7 @@ def test_stop_asks_child_and_reports_stopped(make_live, data_dir, tmp_path):
                              "ready": False, "stage": None, "error_at": None, "error_folder": None,
                              "finishing": False, "with_recording": False,
                              "folder": None, "error": None, "started_at": None,
-                             "attached": False, "ended_by": "stop"}
+                             "attached": False, "ended_by": "stop", "loading": None}
     assert not (data_dir / "live.json").exists()
 
 

@@ -313,3 +313,59 @@ def test_available_can_skip_the_local_model_probe(monkeypatch):
     av = detect.available(base_url="http://127.0.0.1:1234/v1", probe_local=False)
     assert av["claude-code"] == {"found": True, "path": "C:/claude.exe"}
     assert av["openai-compatible"] == {"found": None, "base_url": "http://127.0.0.1:1234/v1"}
+
+
+# --- вход на старте ассистента: ответ о входе отдельно от сбоя самой проверки ---
+
+
+def test_login_state_tells_a_refusal_from_a_failed_check(monkeypatch):
+    import subprocess
+
+    _via_run_tree(monkeypatch, lambda *a, **k: (1, b"", b"Not logged in"))
+    state, why = detect.login_state("codex", "codex.exe")
+    assert state is False and "Not logged in" in why
+
+    def timeout(*a, **k):
+        raise subprocess.TimeoutExpired(["codex"], 20)
+
+    _via_run_tree(monkeypatch, timeout)
+    state, why = detect.login_state("codex", "codex.exe")
+    assert state is None and "TimeoutExpired" in why
+
+    _via_run_tree(monkeypatch, lambda *a, **k: (0, b"Logged in using ChatGPT", b""))
+    assert detect.login_state("codex", "codex.exe") == (True, None)
+
+
+def test_login_state_of_claude_code(monkeypatch):
+    import subprocess
+
+    _via_run_tree(monkeypatch, lambda *a, **k: (1, b'{"loggedIn": false}', b""))
+    state, why = detect.login_state("claude-code", "claude.exe")
+    assert state is False and "(claude auth login)" in why
+    # Ответ не JSON: CLI не сказал о входе ничего определённого.
+    _via_run_tree(monkeypatch, lambda *a, **k: (1, b"", b"boom"))
+    assert detect.login_state("claude-code", "claude.exe") == (None, "boom")
+
+    def timeout(*a, **k):
+        raise subprocess.TimeoutExpired(["claude"], 20)
+
+    _via_run_tree(monkeypatch, timeout)
+    state, why = detect.login_state("claude-code", "claude.exe")
+    assert state is None and why
+    _via_run_tree(monkeypatch, lambda *a, **k: (0, b'{"loggedIn": true}', b""))
+    assert detect.login_state("claude-code", "claude.exe") == (True, None)
+
+
+def test_login_state_of_opencode_and_agy(monkeypatch):
+    from meet.llm import antigravity
+
+    monkeypatch.setattr(detect, "opencode_auth_present", lambda provider=None: False)
+    state, why = detect.login_state("opencode", "opencode.exe")
+    assert state is False and "opencode auth login" in why
+    monkeypatch.setattr(detect, "opencode_auth_present", lambda provider=None: True)
+    assert detect.login_state("opencode", "opencode.exe") == (True, None)
+    calls = []
+    monkeypatch.setattr(antigravity, "login_state",
+                        lambda path: calls.append(path) or (None, "Antigravity CLI не ответил"))
+    assert detect.login_state("agy", "agy.exe") == (None, "Antigravity CLI не ответил")
+    assert calls == ["agy.exe"]

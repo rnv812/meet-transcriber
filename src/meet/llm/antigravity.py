@@ -1198,6 +1198,16 @@ def login_status(exe: str) -> tuple[bool, str | None]:
     return (True, None) if result is not None else (False, error)
 
 
+def login_state(exe: str) -> tuple[bool | None, str | None]:
+    """Как `login_status`, но отказ входа отдельно от сбоя самой проверки:
+    (True, None) — вход есть; (False, подсказка) — agy ответил, что входа
+    нет; (None, текст) — проверка не удалась (не запустился, не ответил)."""
+    result, error, auth = _probe_session(exe)
+    if result is not None:
+        return True, None
+    return (False if auth else None), error
+
+
 # --- модели и уровни рассуждений ----------------------------------------------------------
 
 

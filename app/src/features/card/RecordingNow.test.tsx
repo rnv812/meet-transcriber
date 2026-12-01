@@ -171,3 +171,9 @@ test("настройки не открылись — ошибка видна", a
   await userEvent.click(screen.getByRole("button", { name: "Открыть настройки «Запись экрана»" }));
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("нет доступа"));
 });
+
+test("ассистент готов, а распознавание ещё грузится — строка состояния говорит об этом", () => {
+  const ready = { ...live({ attached: true, active: true, ready: true }), loading: { asr: { state: "loading" } } } as LiveStatus;
+  render(<RecordingNow endpoint={ep} snapshot={snap({ live: ready })} />);
+  expect(screen.getByText("Ассистент догружает: распознавание")).toBeInTheDocument();
+});

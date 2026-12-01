@@ -285,3 +285,35 @@ def test_socks_proxy_is_refused_for_the_local_model():
     hand = settings.Settings.from_raw({"version": 2, "llm": {"local_via_proxy": True,
                                                              "proxy": "socks5://127.0.0.1:1080"}})
     assert llm.local_route(hand) is True  # правили руками — прокси системы, а не «unknown url type»
+
+
+def _installed(monkeypatch, installed, logged_in):
+    """Установлены `installed`, вход выполнен в `logged_in`; запросов к CLI нет."""
+    def ready(name, cfg, need_login=True):
+        return name in installed and (not need_login or name in logged_in)
+
+    monkeypatch.setattr(llm, "provider_ready", ready)
+    monkeypatch.setattr(llm, "runner_for", lambda name, cfg: f"runner:{name}")
+
+
+def test_assist_auto_with_one_installed_takes_it_without_a_login_check(monkeypatch):
+    from meet.assist import app
+
+    _installed(monkeypatch, {"codex"}, logged_in=set())
+    assert app._pick_runner(None, _cfg("auto", ["claude-code", "codex"]))[0] == "codex"
+
+
+def test_assist_auto_skips_an_installed_cli_without_login_for_one_with_login(monkeypatch):
+    from meet.assist import app
+
+    # Claude Code стоит, но вход не выполнен, а в Codex выполнен — отвечает Codex.
+    _installed(monkeypatch, {"claude-code", "codex"}, logged_in={"codex"})
+    assert app._pick_runner(None, _cfg("auto", ["claude-code", "codex"]))[0] == "codex"
+
+
+def test_assist_auto_without_any_login_takes_the_first_installed(monkeypatch):
+    from meet.assist import app
+
+    # Вход не выполнен нигде — первый установленный: его подсказку о входе покажет панель.
+    _installed(monkeypatch, {"claude-code", "codex"}, logged_in=set())
+    assert app._pick_runner(None, _cfg("auto", ["claude-code", "codex"]))[0] == "claude-code"

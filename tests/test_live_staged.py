@@ -241,3 +241,35 @@ def test_threads_of_a_stopped_engine_do_not_linger(tmp_path):
     engine.stop()
     _wait(lambda: threading.active_count() <= before)
     assert np  # numpy — общий для подделок звука
+
+
+def test_fresh_audio_before_the_model_takes_nothing_from_the_queue(tmp_path):
+    """Сообщение агенту до загрузки модели: дорасшифровка хвоста ничего не
+    снимает с очереди и не зовёт распознаватель; после загрузки начало
+    встречи распознаётся целиком."""
+
+    class Counting(Asr):
+        early = 0
+
+        def transcribe_window(self, audio, **kw):
+            if not self.loaded:
+                Counting.early += 1
+                raise RuntimeError("модель не загружена")
+            return super().transcribe_window(audio, **kw)
+
+    tap = FakeTap([{"index": 1, "name": "mic.opus", "rate": SR, "channels": 1, "pos": 0}])
+    asr = Counting()
+    engine, got = _attached(tmp_path, tap, asr)
+    engine.open_source()
+    try:
+        tap.feed(1, False, 0, tone(12.0))
+        time.sleep(0.5)
+        assert engine.flush_tail() is False
+        assert Counting.early == 0 and asr.windows == [] and got == []
+        engine.load_asr()
+        engine.begin()
+        _wait(lambda: sum(d for _, d in asr.windows) >= 7.0)
+        assert asr.windows[0][0] == 0.0  # с самого начала, ничего не потеряно
+    finally:
+        tap.end()
+        engine.stop()

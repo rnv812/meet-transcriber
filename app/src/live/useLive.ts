@@ -34,6 +34,7 @@ import { type Endpoint, liveAsk, liveHint, liveTask, openLiveEvents } from "../l
 import { errorText } from "../lib/format";
 import type { AgentInfo, LiveCatchup, LiveHint, LiveMic, LiveLine, LiveQa, LiveQuick, LiveSummary } from "../lib/types";
 import { EMPTY_SUMMARY } from "./liveModel";
+import { type Loading, type WithLoading, loadingOf } from "./types";
 import type { ChatSink } from "./useChat";
 
 export const MAX_LINES = 300;
@@ -90,6 +91,8 @@ export type Live = {
    * вместо подсказок и «Спросить»; null/нет — прежний ассистент.
    */
   agent?: AgentInfo | null;
+  /** Что догружается после готовности (распознавание, голоса, агент); null — всё готово или старый ассистент. */
+  loading?: Loading | null;
   /** История вопросов (у ассистента); у ответа, который пишется, — `partial`. */
   qa: LiveQa[];
   /** Хоть одно `state` пришло: дальше новое — действительно новое. */
@@ -180,6 +183,7 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
   const [catchup, setCatchup] = useState<LiveCatchup | null>(null);
   const [mic, setMic] = useState<LiveMic | null>(null);
   const [agent, setAgent] = useState<AgentInfo | null>(null);
+  const [loading, setLoading] = useState<Loading | null>(null);
   const chatSink = useRef(chat);
   chatSink.current = chat;
   const [pending, setPending] = useState<Pending>({});
@@ -226,6 +230,7 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
           setCatchup(s.catchup ?? null);
           setMic(s.mic && typeof s.mic === "object" ? s.mic : null);
           setAgent(s.agent && typeof s.agent === "object" ? s.agent : null);
+          setLoading(loadingOf((s as WithLoading).loading));
           setHintsEnabled(s.hints_enabled !== false);
           setQuietDefault(s.prefs?.quiet_default === true);
           setPending(unconfirmed); // принятые ассистентом действия уже в его состоянии
@@ -338,7 +343,7 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
 
   return {
     status, lines: linesView, digest, summary, hints: withPending(hints, pending), hintsEnabled, quietDefault, catchup, mic, agent,
-    qa: qaView, loaded, error,
+    loading, qa: qaView, loaded, error,
     asking, askError, hintError, ask, hint, setTask,
   };
 }

@@ -18,6 +18,10 @@
  * ширине (щелчок выключает), в «Что я знаю» — «Действия: YOLO — без вопросов»;
  * выключен — значок-молния (в узкой — кнопка в «Что я знаю»), включение — с
  * вопросом. `onHide` — «Скрыть строку» (плавающее окно, `ui.live_session_bar`).
+ *
+ * Старт (0.6.5): панель готова раньше распознавания, голосов и агента — пока
+ * они догружаются, в строке «Загружается: …», не загрузилась часть — строка
+ * с причиной (`loading`, `types.ts`).
  */
 
 import { BookOpen, X, Zap } from "lucide-react";
@@ -36,6 +40,7 @@ import { Select } from "../ui/Select";
 import { Tip } from "../ui/Tip";
 import { LiveSummary } from "./LiveSummary";
 import { PROFILES, PROFILE_LABELS, PROFILE_NOTES, profileOf } from "./profiles";
+import { type Loading, loadingLines } from "./types";
 import {
   YOLO_ACTIONS, YOLO_BADGE, YOLO_CONFIRM, YOLO_OFFER, YOLO_OFF_LABEL, YOLO_ON_LABEL, YOLO_TITLE, yoloSwitchable,
 } from "./yolo";
@@ -236,9 +241,11 @@ export function profileTitle(profile: AgentProfile): string {
 }
 
 export function SessionBar({ agent, summary, writing = false, compact = false, quiet = false, onFrequency, onProfile,
-  disabled = false, onRevokeGrant, onYolo, onHide }: {
+  disabled = false, onRevokeGrant, onYolo, onHide, loading = null }: {
   agent: AgentInfo;
   summary: Summary;
+  /** Что ещё догружается после готовности и что не загрузилось (`loading`); всё готово — строки нет. */
+  loading?: Loading | null;
   /** Ответ пишется и виден в ленте. */
   writing?: boolean;
   compact?: boolean;
@@ -337,6 +344,14 @@ export function SessionBar({ agent, summary, writing = false, compact = false, q
           </span>
         </Tip>
       )}
+      {/* Старт догружается (0.6.5): что ещё грузится и что не загрузилось — строкой с причиной. */}
+      {loadingLines(loading).map((line) => (
+        <Tip key={line.text} content={line.text}>
+          <span className={`${line.error ? `${BADGE_CLASS.temp} session-bar__note--warn` : BADGE_CLASS.plain} session-bar__note`}>
+            <span className="session-bar__note-text">{line.text}</span>
+          </span>
+        </Tip>
+      ))}
       {/* В строке — только предупреждение (не та модель); остальные пометки — в «Что я знаю». */}
       {!compact && warning && (
         <Tip content={MODEL_TITLE}>

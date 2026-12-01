@@ -652,3 +652,44 @@ def test_turn_events_reach_the_caller_with_gate_decisions(fake_cli, folders):
     results = {e["id"]: e["ok"] for e in events if e["type"] == "tool_result"}
     uses = [e for e in events if e["type"] == "tool_use"]
     assert [results[u["id"]] for u in uses] == [True, True, False, True]
+
+
+def test_warm_up_starts_one_process_and_one_handshake_without_a_turn(fake_cli, folders):
+    """Прогрев агента на старте: процесс и рукопожатие ворот — без хода
+    модели; ход, пришедший во время прогрева, ждёт его и второго процесса
+    не поднимает."""
+    cli, records = fake_cli
+    gate = _gate(folders)
+
+    async def scenario():
+        conv = _conv(cli, gate, folders)
+        try:
+            warming = asyncio.ensure_future(conv.warm())
+            await asyncio.sleep(0)
+            reply = await _send(conv, gate, NONE, "привет")
+            return await warming, reply, conv.spawns
+        finally:
+            conv.close()
+
+    error, reply, spawns = asyncio.run(scenario())
+    assert error is None and reply.error is None and spawns == 1
+    assert len([r for r in records() if "argv" in r]) == 1
+    sent = [r["message"] for r in records() if "message" in r]
+    inits = [m for m in sent if (m.get("request") or {}).get("subtype") == "initialize"]
+    users = [m for m in sent if m.get("type") == "user"]
+    assert len(inits) == 1 and len(users) == 1
+
+
+def test_warm_up_alone_does_not_talk_to_the_model(fake_cli, folders):
+    cli, records = fake_cli
+
+    async def scenario():
+        conv = _conv(cli, _gate(folders), folders)
+        try:
+            return await conv.warm(), conv.alive
+        finally:
+            conv.close()
+
+    error, alive = asyncio.run(scenario())
+    assert error is None and alive
+    assert not [r for r in records() if "message" in r and r["message"].get("type") == "user"]

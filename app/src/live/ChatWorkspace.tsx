@@ -36,11 +36,17 @@
  * В плавающем окне строку сессии можно скрыть (0.6.2, `barHidden`, настройка
  * `ui.live_session_bar`): строки нет целиком, колонка расшифровки остаётся,
  * какой была; ошибка ассистента и YOLO — в шапке панели, вернуть — меню «Ещё».
+ *
+ * Старт (0.6.5, `live.loading`): панель готова раньше моделей и агента. Пока
+ * грузится распознавание, пустая колонка расшифровки так и говорит; пока
+ * подключается агент, писать можно — у строки ввода подсказка, а отправленное
+ * «ждёт агента»; не подключился — причина там же.
  */
 
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { plural } from "../lib/format";
 import { TERMS_NEEDED } from "../lib/terms";
 import { IconButton } from "../ui/IconButton";
 import { PaneResizer } from "../ui/PaneResizer";
@@ -50,6 +56,9 @@ import { LiveFeed } from "./LiveFeed";
 import { CONNECTING, CatchupNote, type LivePlace, type LiveView } from "./LiveWorkspace";
 import { SessionBar } from "./SessionBar";
 import { PERSONAL_LIVE_QUESTIONS, profileOf } from "./profiles";
+import {
+  AGENT_CONNECTING, ASR_LOADING, type Loading, WAITING_MARK, partFailed, partLoading, waitingForAgent,
+} from "./types";
 import type { Chat } from "./useChat";
 import type { Live } from "./useLive";
 import { useWide } from "./useWide";
@@ -110,6 +119,27 @@ function saveHidden(name: string, hidden: boolean): void {
   } catch { /* хранилище недоступно: выбор живёт до перезапуска */ }
 }
 
+/**
+ * Строка у поля ввода, пока агент не готов (писать можно и тогда): подключается
+ * — подсказка, что сообщение уйдёт, когда он будет готов, а отправленные до
+ * этого — «ждёт агента»; не подключился — причина. Готов или неизвестно — null.
+ */
+export function agentLoadingNote(loading: Loading | null, chat: Chat): { text: string; error: boolean } | null {
+  const agent = loading?.agent;
+  if (partFailed(agent)) {
+    return { text: agent?.error ? `Агент не подключился: ${agent.error}` : "Агент не подключился", error: true };
+  }
+  if (!partLoading(agent)) return null;
+  const waiting = waitingForAgent(chat.items).length;
+  if (!waiting) return { text: AGENT_CONNECTING, error: false };
+  return {
+    text: waiting === 1
+      ? `Сообщение ${WAITING_MARK} — уйдёт, как только он подключится`
+      : `${waiting} ${plural(waiting, "сообщение", "сообщения", "сообщений")} ждут агента — уйдут, как только он подключится`,
+    error: false,
+  };
+}
+
 /** Почему писать ассистенту сейчас нельзя; null — можно. */
 export function composerBlock(live: Live, chat: Chat, disabled: boolean): string | null {
   if (disabled) return "Запись останавливается — писать ассистенту уже нельзя";
@@ -164,6 +194,10 @@ export function ChatWorkspace({ live, chat, view, disabled = false, place = "pan
 
   const block = notice ? TERMS_NEEDED : composerBlock(live, chat, disabled);
   const paneId = `${name}-pane`;
+  const loading = live.loading ?? null;
+  // Модель распознавания ещё грузится, строк нет — так и сказать вместо «Реплики появятся…».
+  const asrLoading = partLoading(loading?.asr) && live.lines.length === 0;
+  const agentNote = agentLoadingNote(loading, chat);
 
   return (
     <div ref={root} className={`chat-ws chat-ws--${place}${barCompact ? " chat-ws--compact" : ""}`} data-chat-drop="">
@@ -178,14 +212,19 @@ export function ChatWorkspace({ live, chat, view, disabled = false, place = "pan
           <SessionBar agent={agent} summary={live.summary} writing={!!chat.writing} compact={barCompact} quiet={view.quiet}
             onFrequency={(f) => void chat.setFrequency(f)} onProfile={(p) => void chat.setProfile(p)}
             disabled={!!block} onRevokeGrant={(id) => void chat.revokeGrant(id)}
-            onYolo={chat.setYolo ? (on) => void chat.setYolo?.(on) : undefined} onHide={onHideBar} />
+            onYolo={chat.setYolo ? (on) => void chat.setYolo?.(on) : undefined} onHide={onHideBar}
+            loading={loading} />
         )}
       </div>}
       {/* Чат и строка ввода всегда на месте и не пересоздаются; меняется только колонка расшифровки. */}
       <div className={`chat-ws__body${hidden ? " is-hidden" : ""}`}>
         {!hidden && (
           <section id={paneId} className="chat-ws__transcript" aria-label="Расшифровка">
-            <LiveFeed lines={live.lines} className="chat-ws__feed" focus={view.focus} />
+            {asrLoading ? (
+              <ol className="live-feed chat-ws__feed" role="log" aria-label="Лента встречи">
+                <li className="live-feed__empty muted">{ASR_LOADING}</li>
+              </ol>
+            ) : <LiveFeed lines={live.lines} className="chat-ws__feed" focus={view.focus} />}
           </section>
         )}
         {!hidden && (
@@ -195,8 +234,13 @@ export function ChatWorkspace({ live, chat, view, disabled = false, place = "pan
         {/* Колонка чата (0.5): своя прокрутка ленты, строка ввода закреплена внизу колонки —
             новые реплики растят прокрутку, а не сдвигают поле. Расшифровка слева — до самого низа. */}
         <div ref={column} className="chat-ws__main">
-          <LiveChat chat={chat} onTime={view.jump} quiet={view.quiet} compact={compact} disabled={!!block} />
+          <LiveChat chat={chat} onTime={view.jump} quiet={view.quiet} compact={compact} disabled={!!block}
+            agentLoading={partLoading(loading?.agent)} />
           <div className="chat-dock">
+            {!notice && agentNote && (
+              <p className={agentNote.error ? "chat-compose__note" : "chat-msg__note"}
+                role={agentNote.error ? "alert" : "status"}>{agentNote.text}</p>
+            )}
             {notice ?? (
               <ChatComposer chat={chat} disabledReason={block} vision={agent?.vision !== false}
                 quick={profileOf(agent?.profile) === "personal" ? PERSONAL_LIVE_QUESTIONS : undefined} />

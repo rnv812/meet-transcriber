@@ -31,7 +31,6 @@ from datetime import datetime
 from pathlib import Path
 
 from meet import library, paths
-from meet.assist.agent import check_auth
 from meet.assist.bus import TranscriptBus
 from meet.assist.context import collect_task_context
 from meet.assist.digester import Cadence, Digester, cadence_for
@@ -55,6 +54,9 @@ PARENT_POLL_S = 1.0  # как резидент следит за оболочк�
 CRASH_MARK = "Ассистент упал: "
 EXIT_FATAL = 78  # не 3: им же падает abort() у MSVC CRT
 BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+# Состояние части, которая догружается, когда панель уже работает
+# (`AssistState.loading_view`): распознавание, голоса, агент.
+LOADING, READY, FAILED = "loading", "ready", "error"
 
 
 def _pid_alive(pid: int) -> bool:
@@ -126,11 +128,17 @@ class AssistState:
         self.catchup = None
         # Подключённого к записи выключили, пока запись шла: сводка неполная.
         self.detached = False
-        # Модель распознавания загружена (поэтапный старт, `_run_assist`);
+        # Ассистент готов (поэтапный старт, `_run_assist`: звук пишется);
         # пока нет — `stage`: что делается. Вопросы до готовности не принимаются.
         self.ready = True
         self.stage: str | None = None
         self.warning: str | None = None
+        # Что догружается после готовности: «asr», «voices», «login» →
+        # {"state": LOADING | READY | FAILED, "error"?}; агент — по входу и
+        # прогреву участника (`loading_view`).
+        self._parts: dict[str, dict] = {}
+        self._loading_seen: dict | None = None
+        self.on_loading = None  # () -> None: части сменились (файл эндпоинта)
         # Микрофон по голосам в этом сеансе (`mic_view`): {"split", "owner_profile"};
         # окно по нему предлагает записать образец голоса. None — неизвестно.
         self.mic: dict | None = None
@@ -203,12 +211,45 @@ class AssistState:
                 "capped": bool(progress.get("capped")),
                 "complete": bool(progress.get("complete"))}
 
+    def set_part(self, name: str, state: str, error: str | None = None) -> None:
+        """Состояние части старта (`asr`, `voices`, `login`). Из цикла событий."""
+        self._parts[name] = {"state": state, **({"error": error} if error else {})}
+        self.loading_changed()
+
+    def loading_view(self) -> dict | None:
+        """Что ещё грузится: {"asr", "voices", "agent"} → {"state", "error"?};
+        части, которых в этом сеансе нет, не показываются; нет ни одной — None.
+        Агент: отказ входа или сбой прогрева — ошибка, готов — когда готово
+        и то и другое."""
+        out = {name: dict(self._parts[name]) for name in ("asr", "voices") if name in self._parts}
+        warm_view = getattr(self.participant, "warm_view", None)
+        warm = warm_view() if warm_view is not None else None
+        agent = [p for p in (self._parts.get("login"), warm) if p is not None]
+        failed = next((p for p in agent if p["state"] == FAILED), None)
+        if failed is not None:
+            out["agent"] = dict(failed)
+        elif agent:
+            out["agent"] = {"state": READY if all(p["state"] == READY for p in agent) else LOADING}
+        return out or None
+
+    def loading_changed(self) -> None:
+        """Части старта сменились: окнам — новое `state`, резиденту — файл
+        эндпоинта (`on_loading`). Из цикла событий."""
+        view = self.loading_view()
+        if view == self._loading_seen:
+            return
+        self._loading_seen = view
+        self.changes.notify()
+        if self.on_loading is not None:
+            self.on_loading()
+
     def signature(self) -> tuple:
         """Меняется — пора слать клиентам новое `state`."""
         catchup = self.catchup_view()
         return (self.live.version, self.status(), self.ready, self.stage,
                 None if catchup is None else (catchup["active"], catchup["percent"]),
-                self.participant.version if self.participant is not None else None)
+                self.participant.version if self.participant is not None else None,
+                json.dumps(self.loading_view(), sort_keys=True))
 
     def view(self) -> dict:
         """Тело `event: state`: сводка, подсказки, статус. `digest` — сводка
@@ -223,6 +264,9 @@ class AssistState:
             out["catchup"] = catchup
         if not self.ready:
             out["starting"] = self.stage or "запускается…"
+        loading = self.loading_view()
+        if loading is not None:
+            out["loading"] = loading
         if self.participant is not None:
             out["agent"] = self.participant.view()
         if self.mic is not None:
@@ -329,13 +373,16 @@ def _knowledge_path(knowledge, vault: Path | None) -> Path | None:
 
 def write_endpoint(path: Path, *, port: int, folder: Path,
                    devices_fallback: list | None = None, ready: bool = True,
-                   capturing: bool = True, stage: str | None = None) -> None:
+                   capturing: bool = True, stage: str | None = None,
+                   loading: dict | None = None) -> None:
     """Атомарно (tmp + replace) записать, где слушает ассистент: резидент
     не должен прочитать недописанный файл. `devices_fallback` — выбранные в
     настройках устройства, которых не нашлось (резидент покажет это в окне
     и в трее). Пока идёт старт, файл переписывается на каждом этапе
-    (`meet.live_control`): `capturing` — звук уже пишется, `ready` — модель
-    загружена, ассистент слушает, `stage` — что делается сейчас."""
+    (`meet.live_control`): `capturing` — звук уже пишется, `ready` —
+    ассистент готов, `stage` — что делается сейчас; `loading` — что ещё
+    догружается после готовности (`AssistState.loading_view`), файл
+    переписывается и тогда."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     info = {"port": port, "pid": os.getpid(), "folder": os.path.abspath(folder),
@@ -344,6 +391,8 @@ def write_endpoint(path: Path, *, port: int, folder: Path,
         info["stage"] = stage
     if devices_fallback:
         info["devices_fallback"] = devices_fallback
+    if loading:
+        info["loading"] = loading
     try:
         tmp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
         # Резидент опрашивает файл весь старт: замена в миг его чтения на
@@ -384,12 +433,17 @@ class _Endpoint:
         self._path = path
         self._state = state
         self._fields = {"port": port, "folder": folder, "ready": False,
-                        "capturing": False, "stage": None, "devices_fallback": None}
+                        "capturing": False, "stage": None, "devices_fallback": None,
+                        "loading": None}
+        # Звук пишется (папка записи есть): цикл агента-участника пишет журнал в неё.
+        self.capturing = asyncio.Event()
 
     def publish(self, **changes) -> None:
         self._fields.update(changes)
         self._state.stage = None if self._fields["ready"] else self._fields["stage"]
         self._state.ready = bool(self._fields["ready"])
+        if self._fields["capturing"] or self._fields["ready"]:
+            self.capturing.set()
         self._state.changes.notify()
         if self._path is not None:
             write_endpoint(self._path, **self._fields)
@@ -418,6 +472,7 @@ async def _main(state: AssistState, port: int, *, open_browser: bool = True,
     loop.set_default_executor(workers)
     runner = await run_web(state, port)
     tasks: list[asyncio.Future] = []
+    background: list[asyncio.Future] = []  # не повод выйти: только отменить при выходе
     try:
         actual_port = bound_port(runner)
         url = f"http://127.0.0.1:{actual_port}/"
@@ -426,6 +481,11 @@ async def _main(state: AssistState, port: int, *, open_browser: bool = True,
             # С самого начала: умер резидент посреди загрузки модели —
             # останавливаемся сразу, а не сиротой до готовности.
             tasks.append(asyncio.ensure_future(_watch_parent(parent_pid, stop)))
+        if getattr(state, "participant", None) is not None:
+            # Агент — сразу, не дожидаясь моделей: его цикл начинается, как
+            # только пишется звук (журнал — в папке записи, её создаёт источник).
+            tasks.append(asyncio.ensure_future(
+                _run_participant(state.participant, stop, after=endpoint.capturing)))
         if prepare is not None:
             # Порт — резиденту сразу: он видит этапы старта и останавливает штатно.
             endpoint.publish()
@@ -437,7 +497,9 @@ async def _main(state: AssistState, port: int, *, open_browser: bool = True,
                 started.cancel()  # остановили во время загрузки: её поток доработает сам
                 await asyncio.gather(started, return_exceptions=True)
                 return
-            started.result()  # сбой старта — наружу (traceback в live.log)
+            loading = started.result()  # сбой старта — наружу (traceback в live.log)
+            if loading is not None:
+                background.append(loading)  # догрузка после готовности
             if stop.is_set():
                 return
         else:
@@ -447,8 +509,6 @@ async def _main(state: AssistState, port: int, *, open_browser: bool = True,
         print(f"Ассистент: {url} (Ctrl-C — стоп)", flush=True)
         digester = asyncio.ensure_future(state.digester.run(stop))
         tasks += [digester, asyncio.ensure_future(stop.wait())]
-        if getattr(state, "participant", None) is not None:
-            tasks.append(asyncio.ensure_future(_run_participant(state.participant, stop)))
         # Выход — по /stop (не ждём сна дайджестера и его вызова модели) или
         # если дайджестер кончился сам; его сбой пробрасываем наружу.
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -457,9 +517,9 @@ async def _main(state: AssistState, port: int, *, open_browser: bool = True,
     finally:
         stop.set()
         state.changes.notify()  # SSE-потоки выходят сразу, а не к keepalive
-        for task in tasks:
+        for task in tasks + background:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, *background, return_exceptions=True)
         await runner.cleanup()
         # Подменить пул на пустой: asyncio.run закроет его мгновенно, а поток
         # с вызовом модели доработает сам. Файл эндпоинта удаляет run_assist
@@ -468,10 +528,20 @@ async def _main(state: AssistState, port: int, *, open_browser: bool = True,
         workers.shutdown(wait=False, cancel_futures=True)
 
 
-async def _run_participant(participant, stop: asyncio.Event) -> None:
-    """Цикл агента-участника; его сбой не останавливает запись и сводку —
-    только в журнал, дальше ждём остановки."""
+async def _run_participant(participant, stop: asyncio.Event,
+                           after: asyncio.Event | None = None) -> None:
+    """Цикл агента-участника (`after` — с какого события: звук пишется);
+    его сбой не останавливает запись и сводку — только в журнал, дальше ждём
+    остановки."""
     try:
+        if after is not None:
+            gate = asyncio.ensure_future(after.wait())
+            stopped = asyncio.ensure_future(stop.wait())
+            await asyncio.wait({gate, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            gate.cancel()
+            stopped.cancel()
+            if stop.is_set():
+                return
         await participant.run(stop)
     except asyncio.CancelledError:
         raise
@@ -519,7 +589,12 @@ def qa_workdir(provider: str | None, out_dir: Path) -> Path:
 
 
 def _pick_runner(provider: str | None, cfg):
-    """Кто отвечает: явный `--provider`, иначе `llm.resolve(настройки)`."""
+    """Кто отвечает: явный `--provider`, иначе модель по умолчанию из
+    настроек (`llm.resolve`). «Авто» с одним установленным из включённых — он,
+    без проверки входа: вход проверяет старт, один раз и в фоне
+    (`_login_check`), не задерживая панель. Установлено несколько — выбор, как
+    раньше, по входу (`llm.resolve`): CLI без входа уступает следующему; вход не
+    выполнен нигде — первый установленный, его подсказку о входе покажет панель."""
     from meet import llm
 
     if provider:
@@ -530,6 +605,16 @@ def _pick_runner(provider: str | None, cfg):
             return provider, llm.runner_for(provider, cfg)
         except ValueError as e:
             raise SystemExit(str(e)) from None
+    if cfg.llm.provider == "auto":
+        installed = [name for name in llm.AUTO_PROVIDERS
+                     if name in cfg.llm.enabled and llm.provider_ready(name, cfg, need_login=False)]
+        if not installed:
+            raise SystemExit(NO_PROVIDER_ERROR)
+        if len(installed) > 1:
+            name, runner = llm.resolve(cfg)
+            if runner is not None:
+                return name, runner
+        return installed[0], llm.runner_for(installed[0], cfg)
     name, runner = llm.resolve(cfg)
     if runner is None:
         raise SystemExit(NO_PROVIDER_ERROR)
@@ -662,50 +747,47 @@ _LOADERS: list = []
 LOADERS_JOIN_S = 30.0
 
 
-# Ответ проверки входа, который повтор не исправит (а не сеть или перегрузка).
-_AUTH_DEFINITE = ("login", "logged in", "log in", "authenticat", "unauthorized", "401",
-                  "403", "invalid api key", "oauth", "вход", "не найден claude code cli")
+def _login_check(provider: str, cfg) -> tuple[bool | None, str | None]:
+    """Вход в провайдера на старте — без запроса к модели (блокирующее, в
+    потоке): Claude Code — `claude auth status`, Codex — `codex login status`,
+    OpenCode — файл входа, `agy` — `initialize` и `session/new`, локальная
+    модель — доступность сервера. (True, None) — вошёл; (False, подсказка) —
+    CLI нет или он ответил, что входа нет; (None, текст) — проверка не
+    удалась (таймаут, запуск, сервер не отвечает)."""
+    from meet import llm
+    from meet.llm import detect
 
-
-def _auth_is_definite(error: str) -> bool:
-    text = error.lower()
-    return any(mark in text for mark in _AUTH_DEFINITE)
-
-
-def _claude_login_problem() -> str | None:
-    """CLI Claude Code нет или вход в нём не выполнен — текст; иначе (и если
-    сама проверка не удалась) None. `claude auth status` — без вызова модели."""
-    from meet.llm import claude, detect
-
-    path = claude.find_cli()
+    if provider == "openai-compatible":
+        if detect.local_reachable(cfg.llm.base_url, via_proxy=llm.local_route(cfg)):
+            return True, None
+        return None, llm.not_found(provider, cfg)
+    finders = {"claude-code": detect.find_claude, "codex": detect.find_codex,
+               "opencode": detect.find_opencode, "agy": detect.find_agy}
+    if provider not in finders:
+        return True, None
+    path = finders[provider]()
     if path is None:
-        return ("не найден Claude Code CLI (claude.exe); npm-шим claude.cmd "
-                "не подходит — нужна родная установка Claude Code")
-    ok, text = detect.logged_in("claude-code", str(path))
-    if ok or not text or "(claude auth login)" not in text:
-        return None  # вошёл — или проверка сама не удалась: решит вызов модели
-    return text
+        return False, (detect.claude_not_found(detail=True) if provider == "claude-code"
+                       else llm.not_found(provider, cfg))
+    return detect.login_state(provider, str(path))
 
 
-def _refusing(load):
-    """Загрузка модели, сбой которой повтор не исправит (нет пакета движка,
-    нет модели на диске), — отказ (EXIT_FATAL), а не повод грузить ещё раз."""
-    def run():
-        from meet.live_asr import ModelMissing
+def _import_heavy() -> None:
+    """torch и torchaudio — один раз, до параллельной загрузки моделей
+    распознавания и голосов. Нет пакета — загрузчик модели сам скажет."""
+    import importlib
 
+    for name in ("torch", "torchaudio"):
         try:
-            return load()
-        except (ImportError, ModelMissing) as e:
-            raise StartRefused(f"Ассистент не запустился: {type(e).__name__}: {e}"
-                               if isinstance(e, ImportError) else
-                               f"Ассистент не запустился: {e}") from e
-    return run
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class StartRefused(Exception):
-    """Старт невозможен по причине, которую повтор не исправит (вход в
-    Claude, запись уже идёт): `_run_assist` превращает её в SystemExit с
-    текстом уже вне цикла asyncio."""
+    """Старт невозможен по причине, которую повтор не исправит (запись уже
+    идёт): `_run_assist` превращает её в SystemExit с текстом уже вне цикла
+    asyncio."""
 
 
 def _join_loaders(timeout: float) -> None:
@@ -804,15 +886,8 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
     if cfg is None:
         cfg = settings.load()
     # Провайдер — до всего остального: без него пользователь не должен ждать
-    # загрузки распознавания. Вход в Claude Code (вызов модели, секунды)
-    # проверяется параллельно с загрузкой модели распознавания — см. prepare.
+    # загрузки распознавания. Вход в него проверяется в фоне — см. prepare.
     provider_name, runner = _pick_runner(provider, cfg)
-    if provider_name == "claude-code":
-        # Быстро и до захвата звука: CLI нет или вход не выполнен — повтор не
-        # поможет. Сбой самой проверки (тайм-аут) — не повод не запускаться.
-        problem = _claude_login_problem()
-        if problem:
-            raise SystemExit(f"Авторизация Claude не прошла: {problem}")
 
     attached = attach_to is not None
     if attached:
@@ -881,6 +956,14 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
         transcriber = live_asr.pick(cfg, log=log)
     except live_asr.ModelMissing as e:
         raise SystemExit(f"Ассистент не запустился: {e}") from None
+    # Голоса: почему не включились (последняя строка их журнала) — в `loading`.
+    voices_said: list[str] = []
+
+    def voice_log(line: str) -> None:
+        voices_said[:] = [line]
+        log(line)
+
+    matcher = None if no_voices else VoiceMatcher(log=voice_log)
     engine = LiveEngine(out_dir, transcriber,
                         window_seconds=window_seconds,
                         hotwords=_load_hotwords(hotwords),
@@ -889,7 +972,7 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
                         # шину (SSE `voices`).
                         on_relabel=bus.relabel, on_hide=bus.hide,
                         live_dedupe=cfg.asr.mic_dedupe and cfg.asr.live_mic_dedupe,
-                        voice_matcher=None if no_voices else VoiceMatcher(log=log),
+                        voice_matcher=matcher,
                         text_fixes=live_asr.TextFixes.from_settings(hotwords, latin=True),
                         log=log,
                         tap_connect=(lambda: _attach_tap(tap_port, tap_token)) if attached else None,
@@ -934,6 +1017,9 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
             glossary=state._glossary, on_fresh_audio=fresh_audio, log=log, profile=profile)
         # Сводка — в профиле сессии (выбранном, из журнала или по умолчанию).
         state.apply_profile(state.participant.profile)
+        # Прогрев агента сменился — часть «агент» в `loading` (окну и резиденту).
+        state.participant.add_listener(
+            lambda name, _data: state.loading_changed() if name == "agent" else None)
         # Подписи собеседников уточнились задним числом — заметка агенту в
         # ближайший ход (из рабочего потока распознавания — в цикл событий).
         engine.on_voices_note = lambda text: _note_agent(state, text)
@@ -959,25 +1045,21 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
     run = {"started": False, "plan": None}
     clock.mark("настройки, провайдер и ассистент собраны", clock._began)
 
-    async def prepare(endpoint_file: _Endpoint) -> None:
-        """Поэтапный старт: звук пишется сразу, модель грузится параллельно со
-        входом в Claude и указателем базы знаний; голоса — уже после
-        готовности, в фоне. Каждый этап — в файл эндпоинта (окно видит его)
-        и со временем — в live.log."""
+    async def prepare(endpoint_file: _Endpoint):
+        """Поэтапный старт: панель и прогрев агента — сразу; «готов» — как
+        только пишется звук. Модель распознавания, голоса и вход в провайдера
+        грузятся одновременно с ним и догоняют уже после готовности
+        (`state.loading_view`, файл эндпоинта). Каждый этап — в файл эндпоинта
+        (окно видит его) и со временем — в live.log. → фоновая догрузка (её
+        отменяет `_main` при выходе)."""
         staged = hasattr(engine, "open_source")
-        auth = None
-        if provider_name == "claude-code":
-            # Тот же прокси, что у вызовов модели (llm.proxy), иначе проверка
-            # пошла бы «как в системе» при выбранном «Без прокси». Той же
-            # моделью, что работает ассистент (`llm.model`): модели «haiku»
-            # может не быть в разрешённых у организации или прокси.
-            async def checked():
-                began = time.monotonic()
-                error = await check_auth(proxy=cfg.llm.proxy, model=cfg.llm.model)
-                clock.mark("вход в Claude Code проверен", began)
-                return error
-
-            auth = asyncio.ensure_future(checked())
+        state.on_loading = lambda: endpoint_file.publish(loading=state.loading_view())
+        if state.participant is not None:
+            began = time.monotonic()
+            state.participant.prewarm().add_done_callback(
+                lambda f: None if f.cancelled() else clock.mark("агент подключён", began))
+        state.set_part("login", LOADING)
+        pending = [asyncio.ensure_future(check_login())]
         if state.knowledge:
             # Указатель терминов базы знаний — в фоне: тики по базе не ходят,
             # а первый тик всё равно не раньше первых реплик.
@@ -992,34 +1074,48 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
         if task:
             asyncio.ensure_future(state.set_task(task))
         if staged:
-            asr = _in_thread(clock.timed("модель распознавания загружена",
-                                         _refusing(engine.load_asr)), "asr")
+            state.set_part("asr", LOADING)
+            if matcher is not None:
+                state.set_part("voices", LOADING)
+            pending.append(asyncio.ensure_future(load_models()))
             endpoint_file.publish(stage=STAGE_ATTACH if attached else STAGE_DEVICES)
             await _in_thread(clock.timed("звук пошёл" if not attached else
                                          "подключение к записи", engine.open_source), "source")
-            run["started"] = True
-            endpoint_file.publish(capturing=True, stage=STAGE_ASR,
-                                  devices_fallback=getattr(engine, "devices_fallback", None))
-            await asr
         else:
             endpoint_file.publish(stage=STAGE_ASR)
             await _in_thread(engine.start, "start")
-            run["started"] = True
-            endpoint_file.publish(capturing=True,
-                                  devices_fallback=getattr(engine, "devices_fallback", None))
-        if auth is not None:
-            if not auth.done():
-                endpoint_file.publish(stage=STAGE_AUTH)
-            auth_error = await auth
-            if auth_error and _auth_is_definite(auth_error):
-                raise StartRefused(f"Авторизация Claude не прошла: {auth_error}")
-            if auth_error:
-                # Сеть, прокси, перегрузка: распознавание и сводка не ждут — ассистент
-                # запускается, подсказки и ответы заработают, когда модель ответит.
-                state.warning = f"Claude Code пока не ответил: {auth_error}"
-                print(f"предупреждение: {state.warning}", flush=True)
-        if staged:
+            catch_up()
+        run["started"] = True
+        endpoint_file.publish(capturing=True, ready=True, stage=None, loading=state.loading_view(),
+                              devices_fallback=getattr(engine, "devices_fallback", None))
+        clock.total("ассистент готов")
+        return asyncio.gather(*pending)
+
+    async def load_models() -> None:
+        """Модель распознавания и голоса — одновременно. Тяжёлые библиотеки
+        импортируются до этого в одном потоке: два потока, импортирующие
+        torch разом, не ускоряют старт и могут получить недоимпортированный
+        модуль. Сбой части — её `loading`, а не конец записи."""
+        if matcher is not None:
+            await _in_thread(clock.timed("библиотеки распознавания импортированы", _import_heavy),
+                             "imports")
+        voices = asyncio.ensure_future(load_voices()) if matcher is not None else None
+        try:
+            await _in_thread(clock.timed("модель распознавания загружена", engine.load_asr), "asr")
             engine.begin()
+            catch_up()
+        except Exception as e:  # noqa: BLE001 — запись и агент идут и без живой ленты
+            text = str(e) if isinstance(e, live_asr.ModelMissing) else f"{type(e).__name__}: {e}"
+            log(f"распознавание не загрузилось: {text} — живой ленты не будет, запись идёт")
+            state.set_part("asr", FAILED, text)
+        else:
+            state.set_part("asr", READY)
+        if voices is not None:
+            await voices
+
+    def catch_up() -> None:
+        """Модель загружена и распознавание идёт: подключённому к записи —
+        начало встречи (догонялка)."""
         if attached:
             plan = live_catchup.plan(engine.attach_positions, out_dir, heard=heard)
             run["plan"] = plan
@@ -1031,12 +1127,43 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
             # Дальше — фоновая работа (догонялка минутами грузит процессор):
             # приоритет ниже обычного, запись резидента и звонок важнее.
             _lower_priority()
-        endpoint_file.publish(ready=True, stage=None)
-        clock.total("ассистент готов")
-        if staged:
-            # Голоса — после модели (не грузим два больших пакета torch
-            # одновременно) и не задерживая готовность: окна до них — без имён.
-            _in_thread(clock.timed("голоса загружены", engine.load_voices), "voices")
+
+    async def load_voices() -> None:
+        """Модель голосов; не включилась (нет модели, сбой) — окна без имён,
+        причина — в `loading`."""
+        try:
+            await _in_thread(clock.timed("голоса загружены", engine.load_voices), "voices")
+        except Exception as e:  # noqa: BLE001 — имена дадут и после встречи
+            state.set_part("voices", FAILED, f"{type(e).__name__}: {e}")
+            return
+        if getattr(matcher, "enabled", True):
+            state.set_part("voices", READY)
+        else:
+            said = voices_said[0].removeprefix("голоса: ") if voices_said else ""
+            state.set_part("voices", FAILED, said or "модель голосов не загрузилась")
+
+    async def check_login() -> None:
+        """Вход в провайдера — один раз, в фоне, старт не прерывает: CLI
+        ответил, что входа нет, — агент «не подключился» с подсказкой (запись
+        и распознавание идут); проверка не удалась — предупреждение."""
+        from meet import llm
+
+        began = time.monotonic()
+        try:
+            ok, text = await _in_thread(lambda: _login_check(provider_name, cfg), "login")
+        except Exception as e:  # noqa: BLE001 — проверка не должна ронять старт
+            ok, text = None, f"{type(e).__name__}: {e}"
+        clock.mark("вход проверен", began)
+        label = llm.LABELS.get(provider_name, provider_name)
+        # В журнал — без текста ответа CLI: в нём бывают пути и командная строка.
+        if ok is False:
+            log(f"агент: вход в {label} не выполнен — подсказка в панели")
+            state.set_part("login", FAILED, text)
+            return
+        if ok is None:
+            state.warning = f"Вход в {label} не проверен: {text}"
+            log(f"предупреждение: вход в {label} не проверен — ассистент запускается без проверки")
+        state.set_part("login", READY)
 
     try:
         # Подключённый к записи lock не берёт (запись ведёт резидент); свой —
@@ -1110,7 +1237,6 @@ def _make_participant(cfg, bus: TranscriptBus, out_dir: Path, provider: str, run
 STAGE_DEVICES = "открываю микрофон и звук…"
 STAGE_ATTACH = "подключаюсь к записи…"
 STAGE_ASR = "загружаю модель распознавания…"
-STAGE_AUTH = "проверяю вход в Claude Code…"
 
 
 # Причины неполноты, которые следующее включение в эту запись не чинит: его

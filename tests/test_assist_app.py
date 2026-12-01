@@ -83,16 +83,11 @@ def _run_assist_capturing_matcher(tmp_path, monkeypatch, **kwargs):
         def process_window(self):
             pass
 
-    async def fake_check_auth(proxy=None, model=None):
-        return None
-
     async def fake_main(state, port, **kw):
         pass
 
-    monkeypatch.setattr("meet.llm.resolve",
-                        lambda cfg: ("claude-code", _never_called_runner))
-    monkeypatch.setattr("meet.assist.app.check_auth", fake_check_auth)
-    monkeypatch.setattr("meet.assist.app._claude_login_problem", lambda: None)
+    monkeypatch.setattr("meet.llm.provider_ready", lambda name, cfg, need_login: name == "claude-code")
+    monkeypatch.setattr("meet.llm.runner_for", lambda name, cfg: _never_called_runner)
     monkeypatch.setattr("meet.assist.app._main", fake_main)
     monkeypatch.setattr("meet.asr.Transcriber", lambda: object())
     monkeypatch.setattr("meet.live.LiveEngine", FakeEngine)
@@ -142,16 +137,22 @@ def test_run_assist_no_voices_disables_matcher(tmp_path, monkeypatch):
 
 
 class _Heavy:
-    """Подмены тяжёлых частей run_assist: движок, ASR, модель, авторизация.
-    Модель и звук в тестах не трогаются никогда."""
+    """Подмены тяжёлых частей run_assist: движок, ASR, модель, проверка входа,
+    процесс агента. Модель и звук в тестах не трогаются никогда: запрос к
+    модели ради проверки входа — ошибка теста."""
 
     def __init__(self, monkeypatch, *, resolved=("claude-code", _never_called_runner),
                  digester_run=None, start_error=None):
         self.engine = None
-        self.auth_calls = 0
-        self.auth_proxy = "MISSING"
-        self.auth_model = "MISSING"
-        self.resolve_calls = 0
+        # Проверка входа на старте (`_login_check`): для кого и что ответить.
+        self.login_calls = []
+        self.login = (True, None)
+        self.login_gate = None  # threading.Event: проверка входа «идёт», пока его нет
+        # Прогрев агента-участника: поднятые диалоги и ответ прогрева.
+        self.conversations = []
+        self.warm_error = None
+        self.on_warm = None  # () -> None: агент «прогревается»
+        self.ready_calls = []
         self.runner_for_calls = []
         self.digester_kwargs = None
         self.qa_kwargs = None
@@ -215,25 +216,57 @@ class _Heavy:
             heavy.qa_kwargs = kw
             return real_qa(*a, **kw)
 
-        async def fake_check_auth(proxy=None, model=None):
-            heavy.auth_calls += 1
-            heavy.auth_proxy = proxy
-            heavy.auth_model = model
-            return None
+        def fake_login(provider, cfg):
+            heavy.login_calls.append(provider)
+            if heavy.login_gate is not None:
+                assert heavy.login_gate.wait(10), "проверка входа так и не «закончилась»"
+            return heavy.login
 
-        def fake_resolve(cfg):
-            heavy.resolve_calls += 1
-            return resolved
+        async def model_call(*a, **kw):
+            raise AssertionError("вход на старте не проверяют запросом к модели")
+
+        def fake_ready(name, cfg, need_login):
+            # Выбор «Авто» на старте — без проверки входа (её делает старт, один раз).
+            heavy.ready_calls.append((name, need_login))
+            return name == resolved[0]
 
         def fake_runner_for(name, cfg):
             heavy.runner_for_calls.append(name)
-            return _never_called_runner
+            return resolved[1] if name == resolved[0] else _never_called_runner
 
-        monkeypatch.setattr("meet.llm.resolve", fake_resolve)
+        class WarmConversation:
+            """Диалог Claude Code агента-участника: прогрев без хода модели."""
+
+            has_context = False
+            session_id = None
+
+            def __init__(self, **kw):
+                self.kw = kw
+                self.warmed = 0
+                heavy.conversations.append(self)
+
+            async def warm(self):
+                self.warmed += 1
+                if isinstance(getattr(heavy, "calls", None), list):
+                    heavy.calls.append("warm")
+                if heavy.on_warm is not None:
+                    heavy.on_warm()
+                return heavy.warm_error
+
+            async def send(self, *a, **kw):
+                raise AssertionError("ход модели в тестах старта не идёт")
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr("meet.llm.resolve", lambda cfg: resolved)
+        monkeypatch.setattr("meet.llm.provider_ready", fake_ready)
         monkeypatch.setattr("meet.llm.runner_for", fake_runner_for)
-        monkeypatch.setattr("meet.assist.app.check_auth", fake_check_auth)
-        # Быстрая проверка CLI/входа (`claude auth status`) — не в тестах.
-        monkeypatch.setattr("meet.assist.app._claude_login_problem", lambda: None)
+        monkeypatch.setattr("meet.assist.app._login_check", fake_login)
+        # torch на старте с голосами — не в тестах старта.
+        monkeypatch.setattr("meet.assist.app._import_heavy", lambda: None)
+        monkeypatch.setattr("meet.llm.claude.check_auth", model_call)
+        monkeypatch.setattr("meet.assist.participant._default_conversation", WarmConversation)
         monkeypatch.setattr("meet.assist.app.Digester", FakeDigester)
         monkeypatch.setattr("meet.assist.app.QAService", fake_qa)
         monkeypatch.setattr("meet.asr.Transcriber", lambda: object())
@@ -381,32 +414,8 @@ def test_default_cli_path_opens_browser_on_8765(tmp_path, monkeypatch):
                cfg=Settings.from_raw({}))
     assert ports == [8765]
     assert heavy.opened == ["http://127.0.0.1:8765/"]
-    assert heavy.auth_calls == 1  # проверка авторизации Claude — как раньше
+    assert heavy.login_calls == ["claude-code"]  # вход — один раз, без модели
     assert heavy.engine.started and heavy.engine.stopped
-
-
-def test_claude_auth_check_uses_proxy_setting(tmp_path, monkeypatch):
-    """Проверка входа перед стартом идёт тем же прокси, что и вызовы модели."""
-    async def done(stop):
-        return None
-
-    heavy = _Heavy(monkeypatch, digester_run=done)
-    _run(tmp_path, open_browser=False, port=0,
-         cfg=Settings.from_raw({"llm": {"provider": "claude-code", "proxy": "none"}}))
-    assert heavy.auth_calls == 1
-    assert heavy.auth_proxy == "none"
-
-
-def test_claude_auth_check_uses_the_configured_model(tmp_path, monkeypatch):
-    """Проверка входа — моделью из настроек, а не «haiku»: её может не быть
-    среди разрешённых у организации или прокси."""
-    async def done(stop):
-        return None
-
-    heavy = _Heavy(monkeypatch, digester_run=done)
-    _run(tmp_path, open_browser=False, port=0,
-         cfg=Settings.from_raw({"llm": {"provider": "claude-code", "model": "opus"}}))
-    assert heavy.auth_model == "opus"
 
 
 def test_no_provider_exits_with_clear_error(tmp_path, monkeypatch):
@@ -414,10 +423,12 @@ def test_no_provider_exits_with_clear_error(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         _run(tmp_path, open_browser=False, port=0)
     assert "Подключите Claude Code, Codex, OpenCode или Antigravity CLI в настройках" in str(exc.value.code)
-    assert heavy.engine is None and heavy.auth_calls == 0
+    assert heavy.engine is None and heavy.login_calls == []
 
 
-def test_runner_comes_from_llm_resolve(tmp_path, monkeypatch):
+def test_auto_picks_the_first_installed_provider_without_a_login_check(tmp_path, monkeypatch):
+    """«Авто»: первый установленный из включённых; вход не спрашивается при
+    выборе — его проверяет старт один раз, в фоне, у выбранного."""
     async def codex_runner(prompt, **kw):
         return AgentReply(text="ok")
 
@@ -425,11 +436,12 @@ def test_runner_comes_from_llm_resolve(tmp_path, monkeypatch):
         return None
 
     heavy = _Heavy(monkeypatch, resolved=("codex", codex_runner), digester_run=done)
-    _run(tmp_path, open_browser=False, port=0, cfg=OLD_ASSIST)
-    assert heavy.resolve_calls == 1
+    _run(tmp_path, open_browser=False, port=0,
+         cfg=Settings.from_raw({"llm": {"provider": "auto"}, "assist": {"participant": False}}))
+    assert heavy.ready_calls[:2] == [("claude-code", False), ("codex", False)]
     assert heavy.digester_kwargs["runner"] is codex_runner
     assert heavy.qa_kwargs["runner"] is codex_runner
-    assert heavy.auth_calls == 0  # проверка Claude — только для claude-code
+    assert heavy.login_calls == ["codex"]
 
 
 def test_explicit_provider_skips_resolve(tmp_path, monkeypatch):
@@ -438,7 +450,7 @@ def test_explicit_provider_skips_resolve(tmp_path, monkeypatch):
 
     heavy = _Heavy(monkeypatch, digester_run=done)
     _run(tmp_path, open_browser=False, port=0, provider="codex")
-    assert heavy.resolve_calls == 0
+    assert heavy.ready_calls == []
     assert heavy.runner_for_calls == ["codex"]
     assert heavy.digester_kwargs["runner"] is _never_called_runner
 

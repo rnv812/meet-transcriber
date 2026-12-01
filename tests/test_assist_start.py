@@ -1,10 +1,12 @@
-"""Поэтапный старт `meet assist`: веб и порт — сразу, звук — до модели,
-вход в Claude — параллельно с моделью, голоса — после готовности.
+"""Поэтапный старт `meet assist`: веб, порт и прогрев агента — сразу;
+«готов» — как только пишется звук; модель распознавания, голоса и проверка
+входа (без запроса к модели) — одновременно, догоняют после готовности.
 
 Тяжёлые части подменены (`_Heavy` из test_assist_app); у поддельного движка
 — поэтапный API (`open_source`/`load_asr`/`begin`/`load_voices`).
 """
 
+import asyncio
 import json
 import threading
 import time
@@ -16,10 +18,11 @@ import pytest
 from meet.assist import app as app_mod
 from meet.settings import Settings
 
-from test_assist_app import _Heavy, _run
+from test_assist_app import _Heavy, _never_called_runner as _never, _run
 
 
-def _staged(heavy, *, asr_gate: threading.Event | None = None):
+def _staged(heavy, *, asr_gate: threading.Event | None = None, asr_error: Exception | None = None,
+            on_voices=None):
     """Поэтапный API у поддельного движка; порядок вызовов — в heavy.calls."""
     heavy.calls = []
 
@@ -32,23 +35,36 @@ def _staged(heavy, *, asr_gate: threading.Event | None = None):
             heavy.calls.append("load_asr:begin")
             if asr_gate is not None:
                 assert asr_gate.wait(10), "модель так и не «загрузилась»"
+            if asr_error is not None:
+                raise asr_error
             heavy.calls.append("load_asr:end")
+
+        def load_voices():
+            heavy.calls.append("load_voices")
+            if on_voices is not None:
+                on_voices()
 
         engine.open_source = open_source
         engine.load_asr = load_asr
         engine.begin = lambda: heavy.calls.append("begin")
-        engine.load_voices = lambda: heavy.calls.append("load_voices")
+        engine.load_voices = load_voices
         engine.devices_fallback = []
 
     heavy.on_engine = on_engine
 
 
-def _record_endpoint(monkeypatch):
+def _record_endpoint(monkeypatch, heavy=None, *, on_ready=None):
+    """Записи файла эндпоинта (`ready`, `capturing`, `stage`, `loading`); готовность —
+    ещё и в heavy.calls («ready»), `on_ready()` — когда она пришла."""
     seen = []
     real = app_mod.write_endpoint
 
     def write(path, **kw):
-        seen.append({k: kw.get(k) for k in ("ready", "capturing", "stage")})
+        seen.append({k: kw.get(k) for k in ("ready", "capturing", "stage", "loading")})
+        if kw.get("ready") and heavy is not None and "ready" not in heavy.calls:
+            heavy.calls.append("ready")
+            if on_ready is not None:
+                on_ready()
         real(path, **kw)
 
     monkeypatch.setattr(app_mod, "write_endpoint", write)
@@ -59,58 +75,211 @@ async def _done(stop):
     return None
 
 
-def test_port_first_then_sound_then_model_then_ready(tmp_path, monkeypatch, capsys):
-    heavy = _Heavy(monkeypatch, digester_run=_done)
-    _staged(heavy)
-    seen = _record_endpoint(monkeypatch)
-    _run(tmp_path, open_browser=False, port=0, endpoint_file=str(tmp_path / "live.json"),
-         no_voices=False)
-    assert seen[0] == {"ready": False, "capturing": False, "stage": None}
-    assert {"ready": False, "capturing": False, "stage": app_mod.STAGE_DEVICES} in seen
-    assert {"ready": False, "capturing": True, "stage": app_mod.STAGE_ASR} in seen
-    assert seen[-1]["ready"] is True
-    calls = heavy.calls
-    assert calls.index("begin") > calls.index("load_asr:end")
-    assert calls.index("begin") > calls.index("open_source")
-    assert calls[-1] == "load_voices"  # голоса — после готовности, в фоне
-    out = capsys.readouterr().out
-    assert "старт: модель распознавания загружена — за" in out
-    assert "старт: ассистент готов — за" in out
-
-
-def test_claude_login_is_checked_while_the_model_loads(tmp_path, monkeypatch):
+def test_panel_and_agent_first_then_sound_and_ready_before_the_model(tmp_path, monkeypatch, capsys):
+    """Порт и прогрев агента — сразу; «готов» — как только пишется звук, до
+    конца загрузки модели распознавания (её «загрузка» ждёт готовности)."""
     gate = threading.Event()
-    heavy = _Heavy(monkeypatch, digester_run=_done)
+    waiting = {"ready", "warm"}  # модель «догрузится» после готовности и прогрева агента
+
+    def done(what):
+        waiting.discard(what)
+        if not waiting:
+            gate.set()
+
+    seen_state = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen_state))
+    heavy.on_warm = lambda: done("warm")
     _staged(heavy, asr_gate=gate)
+    seen = _record_endpoint(monkeypatch, heavy, on_ready=lambda: done("ready"))
+    _run(tmp_path, open_browser=False, port=0, endpoint_file=str(tmp_path / "live.json"), cfg=CLAUDE)
+    assert {"ready": False, "capturing": False, "stage": None, "loading": None} == seen[0]
+    assert any(s["stage"] == app_mod.STAGE_DEVICES and not s["ready"] for s in seen)
+    calls = heavy.calls
+    assert calls.index("warm") < calls.index("load_asr:end")       # агент — не после модели
+    assert calls.index("open_source") < calls.index("ready") < calls.index("load_asr:end")
+    assert calls.index("begin") > calls.index("load_asr:end")
+    ready = next(s for s in seen if s["ready"])
+    assert ready["capturing"] is True and ready["loading"]["asr"] == {"state": app_mod.LOADING}
+    # Догрузка после готовности — тоже в файл эндпоинта (резиденту).
+    assert seen[-1]["loading"] == {"asr": {"state": app_mod.READY}, "agent": {"state": app_mod.READY}}
+    out = capsys.readouterr().out
+    for line in ("старт: модель распознавания загружена — за", "старт: ассистент готов — за",
+                 "старт: агент подключён — за", "старт: вход проверен — за"):
+        assert line in out, line
+    assert out.index("старт: ассистент готов") < out.index("старт: модель распознавания загружена")
 
-    async def auth(proxy=None, model=None):
-        gate.set()  # модель «догрузится», только если вход проверяют одновременно
-        return None
 
-    monkeypatch.setattr(app_mod, "check_auth", auth)
-    _run(tmp_path, open_browser=False, port=0,
-         cfg=Settings.from_raw({"llm": {"provider": "claude-code"}}))
+def test_voices_start_loading_before_the_model_is_ready(tmp_path, monkeypatch):
+    gate = threading.Event()
+    seen_state = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen_state))
+    # Модель «догрузится», только если голоса грузятся одновременно с ней.
+    _staged(heavy, asr_gate=gate, on_voices=gate.set)
+    _run(tmp_path, open_browser=False, port=0, no_voices=False)
+    calls = heavy.calls
+    assert calls.index("load_voices") < calls.index("load_asr:end")
+    assert "begin" in calls
+    view = seen_state["state"].loading_view()
+    assert view["voices"]["state"] == app_mod.FAILED and view["voices"]["error"]  # матчер не загружен
+    assert view["asr"] == {"state": app_mod.READY}
+
+
+def test_model_load_error_shows_and_the_panel_keeps_working(tmp_path, monkeypatch):
+    seen_state = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen_state))
+    _staged(heavy, asr_error=ModuleNotFoundError("No module named 'faster_whisper'"))
+    seen = _record_endpoint(monkeypatch, heavy)
+    _run(tmp_path, open_browser=False, port=0, endpoint_file=str(tmp_path / "live.json"))
+    assert "begin" not in heavy.calls and heavy.engine.started   # звук писался, распознавать нечем
+    assert any(s["ready"] for s in seen)
+    view = seen_state["state"].loading_view()
+    assert view["asr"]["state"] == app_mod.FAILED and "faster_whisper" in view["asr"]["error"]
+    assert view["agent"] == {"state": app_mod.READY}             # агент работает
+
+
+def test_agent_warm_up_error_shows_in_loading(tmp_path, monkeypatch):
+    seen_state = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen_state))
+    _staged(heavy)
+    heavy.warm_error = "не удалось запустить Claude Code: нет файла"
+    _run(tmp_path, open_browser=False, port=0, cfg=CLAUDE)
+    assert seen_state["state"].loading_view()["agent"] == {
+        "state": app_mod.FAILED, "error": "не удалось запустить Claude Code: нет файла"}
     assert "begin" in heavy.calls
 
 
-def test_failed_login_stops_the_start_with_its_text(tmp_path, monkeypatch):
-    heavy = _Heavy(monkeypatch)
+def _capture_state(monkeypatch) -> dict:
+    """`AssistState` старта — в словарь (проверки после выхода)."""
+    seen = {}
+    real_state = app_mod.AssistState
+
+    def capture(**kw):
+        seen["state"] = real_state(**kw)
+        return seen["state"]
+
+    monkeypatch.setattr(app_mod, "AssistState", capture)
+    return seen
+
+
+def _until_settled(seen, timeout=10.0):
+    """Дайджестер, который ждёт, пока догрузятся все части старта
+    (`loading` без «грузится»), — тогда и выход."""
+    async def run(stop):
+        deadline = time.monotonic() + timeout
+        view = None
+        while time.monotonic() < deadline:
+            view = seen["state"].loading_view() or {}
+            if all(part["state"] != app_mod.LOADING for part in view.values()):
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"старт не догрузился: {view}")
+    return run
+
+
+CLAUDE = Settings.from_raw({"llm": {"provider": "claude-code"}})
+LOGIN_HINT = "вход в Claude Code не выполнен (claude auth login)"
+
+
+def test_expired_claude_login_shows_in_the_panel_and_the_start_goes_on(tmp_path, monkeypatch):
+    seen = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen))
     _staged(heavy)
-
-    async def auth(proxy=None, model=None):
-        return "Invalid API key · Please run /login"
-
-    monkeypatch.setattr(app_mod, "check_auth", auth)
+    asked = []
+    monkeypatch.setattr("meet.llm.claude.check_auth", lambda *a, **kw: asked.append(kw))
+    heavy.login = (False, LOGIN_HINT)
     ep = tmp_path / "live.json"
-    with pytest.raises(SystemExit, match="Авторизация Claude не прошла: Invalid API key"):
-        _run(tmp_path, open_browser=False, port=0, endpoint_file=str(ep),
-             cfg=Settings.from_raw({"llm": {"provider": "claude-code"}}))
-    assert "begin" not in heavy.calls
-    assert heavy.engine.stopped and not ep.exists()
+    _run(tmp_path, open_browser=False, port=0, endpoint_file=str(ep), cfg=CLAUDE)
+    assert heavy.login_calls == ["claude-code"] and asked == []
+    assert heavy.engine.started and "begin" in heavy.calls  # запись и распознавание идут
+    assert seen["state"].loading_view()["agent"] == {"state": app_mod.FAILED, "error": LOGIN_HINT}
+    assert seen["state"].view()["loading"]["agent"]["error"] == LOGIN_HINT
+    assert seen["state"].warning is None
 
 
-def test_stop_while_the_model_loads_is_prompt_and_refuses_questions(tmp_path, monkeypatch,
-                                                                     capsys):
+def test_login_check_that_did_not_answer_only_warns(tmp_path, monkeypatch):
+    seen = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, resolved=("codex", _never), digester_run=_until_settled(seen))
+    _staged(heavy)
+    heavy.login = (None, "TimeoutExpired: Command '['codex', 'login', 'status']' timed out after 20 seconds")
+    _run(tmp_path, open_browser=False, port=0)
+    assert heavy.login_calls == ["codex"] and "begin" in heavy.calls
+    assert seen["state"].warning.startswith("Вход в Codex не проверен: TimeoutExpired")
+    assert seen["state"].loading_view()["agent"] == {"state": app_mod.READY}
+
+
+def test_claude_auth_status_timeout_only_warns(tmp_path, monkeypatch):
+    seen = _capture_state(monkeypatch)
+    heavy = _Heavy(monkeypatch, digester_run=_until_settled(seen))
+    _staged(heavy)
+    heavy.login = (None, "TimeoutExpired: 20")
+    _run(tmp_path, open_browser=False, port=0, cfg=CLAUDE)
+    assert "begin" in heavy.calls
+    assert seen["state"].warning == "Вход в Claude Code не проверен: TimeoutExpired: 20"
+    assert seen["state"].loading_view()["agent"]["state"] == app_mod.READY
+
+
+def test_web_is_up_before_the_login_check_ends(tmp_path, monkeypatch):
+    gate = threading.Event()
+
+    async def until_checked(stop):
+        while not gate.is_set():
+            await asyncio.sleep(0.01)
+
+    heavy = _Heavy(monkeypatch, digester_run=until_checked)
+    _staged(heavy)
+    heavy.login_gate = gate
+    ep = tmp_path / "live.json"
+    seen = {}
+
+    def client():
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                info = json.loads(ep.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                time.sleep(0.02)
+                continue
+            seen["port"] = info.get("port")
+            if info.get("ready"):
+                seen["ready"] = True
+                break
+            time.sleep(0.02)
+        heavy.login_gate.set()  # вход «проверен» только теперь
+
+    threading.Thread(target=client, daemon=True).start()
+    try:
+        _run(tmp_path, open_browser=False, port=0, endpoint_file=str(ep), cfg=CLAUDE)
+    finally:
+        heavy.login_gate.set()
+    assert seen.get("port") and seen.get("ready") is True
+
+
+def test_each_provider_checks_its_own_login_without_the_model(monkeypatch):
+    from meet.llm import detect
+
+    calls = []
+    monkeypatch.setattr("meet.llm.claude.check_auth", lambda *a, **kw: calls.append("модель"))
+    monkeypatch.setattr(detect, "login_state", lambda name, path: calls.append((name, path)) or (True, None))
+    for name, finder in (("claude-code", "find_claude"), ("codex", "find_codex"),
+                         ("opencode", "find_opencode"), ("agy", "find_agy")):
+        monkeypatch.setattr(detect, finder, lambda name=name: f"C:/bin/{name}.exe")
+        assert app_mod._login_check(name, CLAUDE) == (True, None)
+    assert calls == [("claude-code", "C:/bin/claude-code.exe"), ("codex", "C:/bin/codex.exe"),
+                     ("opencode", "C:/bin/opencode.exe"), ("agy", "C:/bin/agy.exe")]
+    # Локальная модель — доступность сервера; не отвечает — проверка не удалась, а не отказ.
+    reach = []
+    monkeypatch.setattr(detect, "local_reachable",
+                        lambda url, timeout=0.5, via_proxy=False: reach.append(url) or False)
+    state, why = app_mod._login_check("openai-compatible", Settings.from_raw({}))
+    assert state is None and "не отвечает" in why and len(reach) == 1
+    # CLI нет — это ответ, а не сбой проверки: агент «не подключился».
+    monkeypatch.setattr(detect, "find_claude", lambda: None)
+    state, why = app_mod._login_check("claude-code", CLAUDE)
+    assert state is False and "не найден Claude Code CLI" in why
+    assert "модель" not in calls
+
+
+def test_stop_while_the_model_loads_is_prompt(tmp_path, monkeypatch, capsys):
     gate = threading.Event()
     heavy = _Heavy(monkeypatch)
     _staged(heavy, asr_gate=gate)
@@ -123,20 +292,15 @@ def test_stop_while_the_model_loads_is_prompt_and_refuses_questions(tmp_path, mo
             while True:
                 try:
                     info = json.loads(ep.read_text(encoding="utf-8"))
-                    if info.get("capturing"):
+                    if info.get("ready"):
                         break
                 except (OSError, ValueError):
                     pass
-                assert time.monotonic() < deadline, "звук так и не пошёл"
+                assert time.monotonic() < deadline, "ассистент так и не стал готов"
                 time.sleep(0.02)
             seen["info"] = info
             base = f"http://127.0.0.1:{info['port']}"
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            try:
-                opener.open(urllib.request.Request(f"{base}/ask", data=json.dumps({"question": "что?"}).encode(),
-                                                   method="POST"), timeout=10)
-            except urllib.error.HTTPError as e:
-                seen["ask"] = (e.code, e.read().decode("utf-8"))
             opener.open(urllib.request.Request(f"{base}/stop", data=b"", method="POST"),
                         timeout=10).close()
         except BaseException as e:
@@ -151,8 +315,8 @@ def test_stop_while_the_model_loads_is_prompt_and_refuses_questions(tmp_path, mo
         gate.set()
     assert "error" not in seen, seen.get("error")
     assert time.monotonic() - began < 15
-    assert seen["info"]["ready"] is False and seen["info"]["stage"] == app_mod.STAGE_ASR
-    assert seen["ask"][0] == 409 and "запускается" in seen["ask"][1]
+    assert seen["info"]["capturing"] is True
+    assert seen["info"]["loading"]["asr"] == {"state": app_mod.LOADING}
     assert "begin" not in heavy.calls and heavy.engine.stopped
     assert "Остановлено:" in capsys.readouterr().out  # звук шёл — запись дописана
 
@@ -205,58 +369,6 @@ def test_view_says_what_is_starting(tmp_path):
     assert state.signature() != sig
 
 
-def test_transient_login_check_failure_only_warns(tmp_path, monkeypatch):
-    """Тайм-аут или сбой сети при проверке входа — не повод не запускаться:
-    ассистент готов, а предупреждение — в строке состояния панели."""
-    heavy = _Heavy(monkeypatch, digester_run=_done)
-    _staged(heavy)
-    seen = {}
-
-    async def auth(proxy=None, model=None):
-        return "Превышено время ожидания ответа"
-
-    monkeypatch.setattr(app_mod, "check_auth", auth)
-    real_state = app_mod.AssistState
-
-    def capture(**kw):
-        seen["state"] = real_state(**kw)
-        return seen["state"]
-
-    monkeypatch.setattr(app_mod, "AssistState", capture)
-    _run(tmp_path, open_browser=False, port=0,
-         cfg=Settings.from_raw({"llm": {"provider": "claude-code"}}))
-    assert "begin" in heavy.calls
-    assert seen["state"].warning == "Claude Code пока не ответил: Превышено время ожидания ответа"
-
-
-def test_missing_claude_login_is_refused_before_anything_starts(tmp_path, monkeypatch):
-    heavy = _Heavy(monkeypatch)
-    _staged(heavy)
-    monkeypatch.setattr(app_mod, "_claude_login_problem",
-                        lambda: "вход в Claude Code не выполнен (claude auth login)")
-    with pytest.raises(SystemExit, match="вход в Claude Code не выполнен"):
-        _run(tmp_path, open_browser=False, port=0,
-             cfg=Settings.from_raw({"llm": {"provider": "claude-code"}}))
-    assert heavy.engine is None  # ни движка, ни звука
-
-
-def test_login_problem_check_is_definite_only(monkeypatch):
-    from meet.llm import claude, detect
-
-    monkeypatch.setattr(claude, "find_cli", lambda: None)
-    assert "не найден Claude Code CLI" in app_mod._claude_login_problem()
-    monkeypatch.setattr(claude, "find_cli", lambda: "claude.exe")
-    monkeypatch.setattr(detect, "logged_in", lambda name, path: (
-        False, "вход в Claude Code не выполнен (claude auth login)"))
-    assert "claude auth login" in app_mod._claude_login_problem()
-    monkeypatch.setattr(detect, "logged_in", lambda name, path: (False, "TimeoutExpired: 20"))
-    assert app_mod._claude_login_problem() is None  # сама проверка не удалась — не отказ
-    monkeypatch.setattr(detect, "logged_in", lambda name, path: (True, None))
-    assert app_mod._claude_login_problem() is None
-    assert app_mod._auth_is_definite("Not logged in · Please run /login")
-    assert not app_mod._auth_is_definite("Превышено время ожидания ответа")
-
-
 def test_missing_whisper_model_is_refused_not_downloaded(tmp_path, monkeypatch):
     from meet import asr, live_asr, models
 
@@ -274,24 +386,6 @@ def test_missing_whisper_model_is_refused_not_downloaded(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="модель распознавания не скачана"):
         _run(tmp_path, open_browser=False, port=0)
     assert heavy.engine is None
-
-
-def test_model_that_cannot_load_for_good_is_a_refusal(tmp_path, monkeypatch):
-    heavy = _Heavy(monkeypatch)
-    _staged(heavy)
-    real = heavy.on_engine
-
-    def on_engine(engine):
-        real(engine)
-
-        def broken():
-            raise ModuleNotFoundError("No module named 'faster_whisper'")
-
-        engine.load_asr = broken
-
-    heavy.on_engine = on_engine
-    with pytest.raises(SystemExit, match="No module named 'faster_whisper'"):
-        _run(tmp_path, open_browser=False, port=0)
 
 
 def test_whole_lines_keep_thread_output_apart(capsys):

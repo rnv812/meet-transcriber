@@ -58,7 +58,28 @@ def test_staged_start_reports_stages_capture_and_readiness(make_live, tmp_path):
     _allow(stub, "ready")
     _wait_for(lambda: live.status()["ready"])
     assert live.status()["stage"] is None
-    assert rec.last(live_control.LIVE_STAGE).data == {"stage": None, "ready": True}
+    assert rec.last(live_control.LIVE_STAGE).data == {"stage": None, "ready": True, "loading": None}
+
+
+def test_what_still_loads_after_ready_reaches_the_status_and_events(make_live, tmp_path):
+    """Готов — со звуком; распознавание и агент догружаются после: резидент
+    читает `loading` из файла эндпоинта и после готовности, отдаёт его в
+    status() и событием `live.stage` на каждую смену."""
+    live, stub, rec = make_live("loading")
+    live.start(tmp_path / "recordings")
+    _wait_for(lambda: live.status()["ready"])
+    _wait_for(lambda: (live.status()["loading"] or {}).get("asr") == {"state": "loading"})
+    _allow(stub, "asr")
+    _wait_for(lambda: live.status()["loading"]["asr"] == {"state": "ready"})
+    _allow(stub, "agent")
+    _wait_for(lambda: live.status()["loading"]["agent"]["state"] == "error")
+    assert live.status()["loading"]["agent"]["error"] == "вход в Claude Code не выполнен (claude auth login)"
+    seen = [e.data.get("loading") for e in rec.events if e.kind == live_control.LIVE_STAGE]
+    assert {"asr": {"state": "ready"}, "agent": {"state": "loading"}} in seen
+    assert seen[-1]["agent"]["state"] == "error"
+    live.stop()
+    _wait_for(lambda: _idle(live))
+    assert live.status()["loading"] is None
 
 
 def test_old_style_endpoint_means_ready(make_live, tmp_path):

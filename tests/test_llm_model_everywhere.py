@@ -100,16 +100,6 @@ def _live(w, monkeypatch, *, act):
         def process_window(self):
             pass
 
-    # Проверка CLI и входа до захвата звука (`_claude_login_problem`) ищет
-    # настоящий claude: на машине разработчика он есть, в CI — нет. Тест — про
-    # модель вызовов, не про установку: вход считаем выполненным.
-    monkeypatch.setattr(app_mod, "_claude_login_problem", lambda: None)
-
-    async def fake_check_auth(proxy=None, model=None):
-        # Проверка входа перед стартом — тоже вызов модели, и тоже настроенной.
-        w["calls"].append({"model": model, "system": "проверка входа"})
-        return None
-
     class FakeConversation:
         """Постоянный диалог подсказок (claude_stream): модель — его параметр."""
 
@@ -131,7 +121,6 @@ def _live(w, monkeypatch, *, act):
 
     monkeypatch.setattr(app_mod, "Digester", digester)
     monkeypatch.setattr(app_mod, "QAService", qa)
-    monkeypatch.setattr(app_mod, "check_auth", fake_check_auth)
     monkeypatch.setattr(app_mod, "_main", fake_main)
     monkeypatch.setattr("meet.llm.claude_stream.Conversation", FakeConversation)
     monkeypatch.setattr("meet.asr.Transcriber", lambda: object())

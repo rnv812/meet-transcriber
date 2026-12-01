@@ -77,7 +77,8 @@ from pathlib import Path
 from meet import library, paths, temp_meeting
 
 LIVE_STARTING = "live.starting"
-# Этап старта сменился: {"stage": текст или None, "ready": готов ли}.
+# Этап старта сменился: {"stage": текст или None, "ready": готов ли,
+# "loading": что ещё догружается после готовности или None}.
 LIVE_STAGE = "live.stage"
 LIVE_STARTED = "live.started"
 LIVE_STOPPING = "live.stopping"
@@ -200,6 +201,35 @@ def _descends_from(pid, root: int) -> bool:
         return any(parent.pid == root for parent in psutil.Process(pid).parents())
     except Exception:
         return False
+
+
+# Части, которые догружаются после готовности (`meet.assist.app.AssistState.loading_view`).
+LOADING_PARTS = ("asr", "voices", "agent")
+LOADING_STATES = ("loading", "ready", "error")
+LOADING_ERROR_MAX = 300
+# Как часто после готовности перечитывать файл эндпоинта, пока что-то догружается.
+LOADING_POLL_S = 0.5
+
+
+def _loading_of(info: dict) -> dict | None:
+    """`loading` из файла эндпоинта — только понятные части; нет — None."""
+    raw = info.get("loading")
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for name in LOADING_PARTS:
+        part = raw.get(name)
+        if not isinstance(part, dict) or part.get("state") not in LOADING_STATES:
+            continue
+        entry = {"state": part["state"]}
+        if isinstance(part.get("error"), str) and part["error"]:
+            entry["error"] = part["error"][:LOADING_ERROR_MAX]
+        out[name] = entry
+    return out or None
+
+
+def _still_loading(loading: dict | None) -> bool:
+    return any(part["state"] == "loading" for part in (loading or {}).values())
 
 
 def _fallback_of(info: dict) -> list[dict]:
@@ -495,8 +525,10 @@ class LiveControl:
         self._stage_timeout = stage_timeout
         self._start_max = start_max
         self._max_attempts = max(1, int(max_attempts))
-        self._ready = False  # модель загружена, ассистент слушает
+        self._ready = False  # ассистент готов: звук пишется, панель работает
         self._stage: str | None = None  # что ребёнок делает, пока не готов
+        # Что догружается после готовности (распознавание, голоса, агент).
+        self._loading: dict | None = None
         self._out_root = None
         self._attempt = 0  # какая это попытка старта (повтор после сбоя — вторая)
         # Старт не уложился в таймаут, а звук уже писался: остановлен штатно,
@@ -536,11 +568,13 @@ class LiveControl:
     # --- что показывать -------------------------------------------------
 
     def status(self) -> dict:
-        """{"active", "starting", "stopping", "ready", "stage", "folder",
-        "error", "started_at", "attached"}: active — звук уже пишется (своя
-        запись или отвод чужой); ready — модель загружена, ассистент слушает;
-        stage — этап старта, пока не готов («загружаю модель распознавания…»;
-        None — ещё неизвестен); error — почему упал (или остановился с
+        """{"active", "starting", "stopping", "ready", "stage", "loading",
+        "folder", "error", "started_at", "attached"}: active — звук уже пишется
+        (своя запись или отвод чужой); ready — ассистент готов, панель
+        работает; stage — этап старта, пока не готов («открываю микрофон и
+        звук…»; None — ещё неизвестен); loading — что ещё догружается после
+        готовности: {"asr", "voices", "agent"} → {"state": loading | ready |
+        error, "error"?} (None — нечего или ребёнок старый); error — почему упал (или остановился с
         ошибкой) последний запуск, сбрасывается следующим стартом;
         error_folder — папка записи, к которой она относится (None — ни к
         какой: не запустился до папки); started_at —
@@ -582,6 +616,7 @@ class LiveControl:
                 "stopping": running and self._stop_requested,
                 "ready": running and self._ready,
                 "stage": self._stage if running and not self._ready else None,
+                "loading": self._loading if running else None,
                 "folder": self._folder,
                 "error": self._error, "error_at": self._error_at,
                 "error_folder": self._error_folder if self._error else None,
@@ -715,6 +750,7 @@ class LiveControl:
                     self._ended_by = None
                     self._ready = False
                     self._stage = None
+                    self._loading = None
                     self._timeout_error = None
                     self._tail = False
                     self._aborted = False
@@ -877,6 +913,7 @@ class LiveControl:
         error = self._await_ready(process, endpoint)
         killed = False  # убит по дедлайну, не дописав запись
         finalized_at = None  # когда после /stop исчез файл эндпоинта
+        loading_at = 0.0  # когда последний раз читали `loading` после готовности
         while True:
             try:
                 code = process.wait(timeout=self._poll_s)
@@ -888,7 +925,14 @@ class LiveControl:
             with self._lock:
                 deadline, stopping = self._stop_deadline, self._stop_requested
                 child_pid = self._child_pid
+                follow = self._ready and _still_loading(self._loading)
             now = time.monotonic()
+            if follow and not stopping and now - loading_at >= LOADING_POLL_S:
+                # Готов, а распознавание, голоса или агент ещё догружаются.
+                loading_at = now
+                info = _read_endpoint(endpoint, process.pid)
+                if info is not None:
+                    self._apply_endpoint(info)
             if finalized_at is None and stopping and child_pid is not None \
                     and not _endpoint_is(endpoint, child_pid):
                 finalized_at = now
@@ -965,12 +1009,13 @@ class LiveControl:
                 self._active = False
                 self._ready = False
                 self._stage = STAGE_RETRY
+                self._loading = None
                 self._port = None
                 self._child_pid = None
                 self._folder = str(attach["folder"]) if attach is not None else None
                 self._fallback = []
                 self._started_at = None
-            self.bus.emit(LIVE_STAGE, stage=STAGE_RETRY, ready=False)
+            self.bus.emit(LIVE_STAGE, stage=STAGE_RETRY, ready=False, loading=None)
         return new, new_path, new_offset
 
     def _finish(self, process, endpoint: Path, path: Path, offset: int,
@@ -1047,6 +1092,7 @@ class LiveControl:
                 self._active = False
                 self._ready = False
                 self._stage = None
+                self._loading = None
                 self._port = None
                 self._folder = None
                 self._fallback = []
@@ -1146,15 +1192,18 @@ class LiveControl:
         return None
 
     def _apply_endpoint(self, info: dict) -> tuple | None:
-        """Файл эндпоинта ребёнка → состояние и события. → (готов, пишет ли
-        звук, этап) или None — остановка уже запрошена."""
+        """Файл эндпоинта ребёнка → состояние и события (и после готовности —
+        пока что-то догружается). → (готов, пишет ли звук, этап) или None —
+        остановка уже запрошена."""
         ready = info.get("ready", True) is not False  # без поля — старый ребёнок, готов
         capturing = bool(info.get("capturing", ready)) or ready
         stage = None if ready else (str(info.get("stage") or "").strip() or None)
+        loading = _loading_of(info)
         with self._emit_lock:
             with self._lock:
                 if self._stop_requested:
                     return None
+                was_ready = self._ready
                 if self._port is None:
                     # Порт — сразу: остановка во время загрузки штатная (/stop).
                     self._port = int(info["port"])
@@ -1169,8 +1218,10 @@ class LiveControl:
                     self._folder = str(info.get("folder") or "") or self._folder
                 if self._active:
                     self._fallback = _fallback_of(info)
-                changed = stage != self._stage or (ready and not self._ready)
+                changed = (stage != self._stage or (ready and not self._ready)
+                           or loading != self._loading)
                 self._stage = stage
+                self._loading = loading
                 if ready:
                     self._ready = True
                 folder = self._folder
@@ -1178,11 +1229,11 @@ class LiveControl:
                 self._log(f"ассистент пишет звук: {temp_meeting.loggable(folder)}")
                 self.bus.emit(LIVE_STARTED, folder=folder)
             if changed:
-                if ready:
+                if ready and not was_ready:
                     self._log(f"ассистент слушает встречу: {temp_meeting.loggable(folder)}")
                 elif stage:
                     self._log(f"ассистент запускается: {stage}")
-                self.bus.emit(LIVE_STAGE, stage=stage, ready=ready)
+                self.bus.emit(LIVE_STAGE, stage=stage, ready=ready, loading=loading)
         return ready, capturing, stage
 
     # --- прокси к ребёнку -----------------------------------------------

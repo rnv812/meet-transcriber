@@ -880,6 +880,20 @@ class Conversation:
             reply.notes = extra["notes"] + reply.notes
         return reply
 
+    async def warm(self) -> str | None:
+        """Поднять процесс (и рукопожатие ворот) заранее, без хода модели —
+        прогрев агента на старте встречи. Под тем же замком, что и ход:
+        `send`, пришедший во время прогрева, ждёт его и процесс не поднимает.
+        None — готов, иначе текст ошибки. Сохранённый сеанс не продолжился —
+        процесс с новым сеансом (вызывающему нужна затравка: `has_context`)."""
+        async with self._lock:
+            error = await self._ensure_process()
+            if isinstance(error, AgentReply):     # сеанс не продолжить — новый
+                error = await self._ensure_process()
+            if isinstance(error, AgentReply):
+                return error.error or "Claude Code не запустился"
+            return error
+
     async def interrupt(self, *, wait_s: float = INTERRUPT_WAIT_S) -> bool:
         """Остановить идущий ход («Стоп»). Ход завершится ответом
         `cancelled` (error = CANCELLED_ERROR) с тем текстом, что успел прийти,

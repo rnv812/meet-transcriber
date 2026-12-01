@@ -22,7 +22,7 @@
 
 import { useEffect, useId, useState } from "react";
 
-import { ATTACH_FAILED, fallbackText, liveOf, LOW_DISK_GB, startingText } from "../../app/RecordingBadge";
+import { ATTACH_FAILED, fallbackText, liveOf, loadingText, LOW_DISK_GB, startingText } from "../../app/RecordingBadge";
 import { type Endpoint, liveAttach, recordingCommand } from "../../lib/api";
 import { clock, errorText } from "../../lib/format";
 import {
@@ -137,7 +137,7 @@ export function RecordingNow({ endpoint, snapshot, startedAt, autoTranscribe = t
   const attached = !!live?.attached && (!!live.active || !!live.starting || !!live.stopping);
   const warming = attached && !!live?.active && live.ready === false;
   const assistantNote = !attached ? null : live?.stopping ? "Ассистент выключается…"
-    : live?.starting || warming ? startingText(live) : null;
+    : live?.starting || warming ? startingText(live) : loadingText(live);
 
   const shownS = elapsedS + Math.max(0, now - seenAt) / 1000;
   const source = snapshot.source ? SOURCE[snapshot.source] : null;

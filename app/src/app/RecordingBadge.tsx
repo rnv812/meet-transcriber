@@ -14,6 +14,7 @@ import { IS_MAC } from "../lib/platform";
 import { inTauri, invoke, openPrivacyPane, openScreenRecordingSettings } from "../lib/shell";
 import type { AgentProfile, AssistantInfo, LiveStatus, Snapshot } from "../lib/types";
 import { PROFILES, PROFILE_LABELS, PROFILE_NOTES, profileOf } from "../live/profiles";
+import { type WithLoading, loadingLines, loadingOf } from "../live/types";
 import { AgentMark } from "../ui/AgentMark";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -59,7 +60,7 @@ export function fallbackText(f: { kind: "mic" | "output"; name: string; reason?:
 }
 
 /** Общая часть ответов `/live/start` и `/live/stop` — новое `snapshot.live`. */
-export const liveOf = (r: LiveStatus): LiveStatus => ({
+export const liveOf = (r: LiveStatus & WithLoading): LiveStatus & WithLoading => ({
   active: r.active, starting: r.starting, stopping: r.stopping,
   folder: r.folder, error: r.error, started_at: r.started_at,
   ...(r.attached === undefined ? {} : { attached: r.attached }),
@@ -67,6 +68,7 @@ export const liveOf = (r: LiveStatus): LiveStatus => ({
   ...(r.stage === undefined ? {} : { stage: r.stage }),
   ...(r.error_at === undefined ? {} : { error_at: r.error_at }),
   ...(r.error_folder === undefined ? {} : { error_folder: r.error_folder }),
+  ...(r.loading === undefined ? {} : { loading: r.loading }),
 });
 
 /** Одна и та же папка записи: путь от резидента и из снимка пишутся по-разному. */
@@ -83,6 +85,18 @@ export function startingText(live: LiveStatus | undefined): string {
 
 /** Звук пишется, а модель ещё грузится (старый резидент `ready` не присылает — готов). */
 const warmingUp = (live: LiveStatus | undefined) => !!live?.active && live.ready === false;
+
+/**
+ * Ассистент готов, а части старта догружаются (0.6.5, `loading`): «Ассистент
+ * догружает: распознавание, агент»; часть не загрузилась — строка с причиной
+ * («Агент не подключился: …»). Всё готово — null.
+ */
+export function loadingText(live: LiveStatus | undefined): string | null {
+  const lines = loadingLines(loadingOf((live as (LiveStatus & WithLoading) | undefined)?.loading));
+  const shown = lines.find((l) => l.error) ?? lines[0];
+  if (!shown) return null;
+  return shown.error ? shown.text : shown.text.replace(/^Загружается:/, "Ассистент догружает:");
+}
 
 /** Строки подсказки: первая — состояние, дальше — пометки; для диктора — через точку. */
 function TipLines({ lines }: { lines: string[] }) {
@@ -372,7 +386,7 @@ export function RecordingBadge({ endpoint, snapshot, snapshotAt, online = true, 
   let elapsed: string | null = null;
   if (recording) {
     const note = !attached ? null : live?.stopping ? "Ассистент выключается…"
-      : live?.starting || warmingUp(live) ? startingText(live) : null;
+      : live?.starting || warmingUp(live) ? startingText(live) : loadingText(live);
     const listening = attached && liveActive && !warmingUp(live) && !live?.stopping;
     label = temporary ? TEMP_STOP_LABEL : STOP_LABEL;
     act = () => (temporary ? ask("temp-end") : run("stop"));
@@ -397,7 +411,7 @@ export function RecordingBadge({ endpoint, snapshot, snapshotAt, online = true, 
     act = () => runLive(liveStop);
     elapsed = liveS === null ? null : clock(liveS);
     const head = ["Идёт запись", elapsed, warming ? null : "ассистент"];
-    lines = [head.filter(Boolean).join(" · "), warming ? startingText(live) : null]
+    lines = [head.filter(Boolean).join(" · "), warming ? startingText(live) : loadingText(live)]
       .filter((x): x is string => !!x);
   }
   // Меню — в простое и во время обычной записи; у записи ассистента — одно действие, без меню.

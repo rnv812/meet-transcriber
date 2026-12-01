@@ -39,6 +39,10 @@
  * содержимого панели (свёрнутую на это время разворачиваем — в строку он не
  * помещается).
  *
+ * Готов раньше моделей и агента (0.6.5, `loading`): строка сессии говорит, что
+ * ещё грузится; без неё (свёрнута, скрыта) — строка состояния шапки, а пустая
+ * свёрнутая строка — что распознавание загружается.
+ *
  * С агентом-участником в «Ещё» (0.6.2) — YOLO на эту встречу (включение — с
  * вопросом на месте содержимого) и «Скрыть / Показать строку сессии»
  * (`useSessionBar`, `ui.live_session_bar`). Строка скрыта или панель свёрнута —
@@ -90,6 +94,7 @@ import { useLiveStatus } from "./useLiveStatus";
 import { useLiveWindow } from "./useLiveWindow";
 import { useSessionBar } from "./useSessionBar";
 import { useWide } from "./useWide";
+import { ASR_LOADING, type WithLoading, loadingLines, loadingOf, partLoading } from "./types";
 import { YOLO_BADGE, YOLO_CONFIRM, YOLO_OFF_LABEL, YOLO_ON_LABEL, YOLO_TITLE, yoloSwitchable } from "./yolo";
 import { LIVE_NUDGE_LEAD, OwnerVoiceNudge, wantsOwnerSample } from "../features/settings/OwnerVoiceDialog";
 import { useAppearance } from "../theme/useAppearance";
@@ -329,8 +334,8 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
       .then((r) => { if (!r.ok) setRetryError(r.error || RETRY_FAILED); })
       .catch((e) => setRetryError(errorText(e)));
   };
-  // Раздел «Модели и анализ» главного окна (оболочка откроет окно Meet на нём).
-  const openModels = () => { void trayPanelOpen({ section: "models" }); };
+  // Раздел «Нейросеть» главного окна (оболочка откроет окно Meet на нём).
+  const openModels = () => { void trayPanelOpen({ section: "ai" }); };
 
   // Коротко: шапка узкой панели (от 300 px) вмещает таймер, состояние и пять кнопок.
   const catchup = live.catchup?.active ? live.catchup : null;
@@ -355,6 +360,11 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
   // Строки сессии не видно (скрыта или панель свёрнута): ошибка ассистента и YOLO — в шапке.
   const barOut = !open || !sessionBar.shown;
   const agentError = barOut && agent?.state === "error" ? agent.error || "Ошибка ассистента" : null;
+  // Готов, а распознавание, голоса или агент догружаются (0.6.5): без строки сессии — в шапке.
+  const loading = live.loading ?? loadingOf((status as WithLoading | null)?.loading);
+  const startLines = loadingLines(loading);
+  const loadingNote = barOut ? startLines.find((l) => l.error) ?? startLines[0] ?? null : null;
+  const asrLoading = partLoading(loading?.asr);
   const head: { word: string; mark: AgentState | null } = stopping
     ? { word: attached && !fullStop ? "Выключаю…" : "Останавливаю…", mark: "wait" }
     : failed ? { word: "Ошибка", mark: null }
@@ -423,7 +433,7 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
           {last.speaker && <span className="live-feed__who">{last.speaker}</span>}
           <span>{last.text}</span>
         </Truncate>
-      ) : <span className="live-last__text muted">Ассистент слушает встречу</span>}
+      ) : <span className="live-last__text muted">{asrLoading ? ASR_LOADING : "Ассистент слушает встречу"}</span>}
     </button>
   ) : (
     <button type="button" className={`live-last${shown && isUrgent(shown) ? " live-last--urgent" : ""}`} onClick={openHints}
@@ -438,7 +448,8 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
           {last.speaker && <span className="live-feed__who">{last.speaker}</span>}
           <span>{last.text}</span>
         </Truncate>
-      ) : <span className="live-last__text muted">{live.loaded || participant ? "Реплики появятся, как только их расшифрует ассистент" : "Ассистент подключается…"}</span>}
+      ) : <span className="live-last__text muted">{asrLoading ? ASR_LOADING
+        : live.loaded || participant ? "Реплики появятся, как только их расшифрует ассистент" : "Ассистент подключается…"}</span>}
     </button>
   );
   // Прежний режим: «Вам вопрос» важнее хода «Догоняю» — как раньше.
@@ -446,7 +457,7 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
   // Строка состояния шапки (одна, по важности) и подсказка шапки: есть строка — её полный
   // текст (в шапке обрезается), иначе — что с ассистентом. Одна подсказка Aurora на всю шапку.
   const note = hintNote ?? sessionBar.error;
-  const headStatus = stopError || note || live.error || agentError || (!stopping && live.status) || "";
+  const headStatus = stopError || note || live.error || agentError || loadingNote?.text || (!stopping && live.status) || "";
   const headTip = headStatus || (failed ? status?.error ?? state : stopping || warming ? state : "Ассистент слушает встречу");
   return (
     <div ref={root} className={`live-panel glass glass--dense${mods}${quiet ? " live-panel--quiet" : ""}`}
@@ -485,6 +496,12 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
             <span className="live-status live-status--error" role={quiet ? undefined : "status"}>
               <span className="live-status__dot" aria-hidden="true" />
               <span className="live-status__text">{agentError}</span>
+            </span>
+          ) : loadingNote ? (
+            <span className={`live-status${loadingNote.error ? " live-status--error" : ""}`}
+              role={quiet ? undefined : "status"}>
+              <span className="live-status__dot" aria-hidden="true" />
+              <span className="live-status__text">{loadingNote.text}</span>
             </span>
           ) : live.status && !stopping && (
             <span className="live-status" role="status">
@@ -666,7 +683,7 @@ function NeedsDecision({ m, lead, onShow }: { m: ChatMessage; lead?: ReactNode; 
 
 /**
  * «Не удалось запустить ассистента»: причина, «Повторить» (тот же старт или
- * подключение) и «Открыть настройки» (раздел «Модели и анализ»). В свёрнутой
+ * подключение) и «Открыть настройки» (раздел «Нейросеть»). В свёрнутой
  * панели причина — в одной строке с заголовком: под шапкой места на две строки.
  */
 function StartFailed({ error, retryError, onRetry, onSettings, compact, lead }: {

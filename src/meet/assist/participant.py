@@ -151,6 +151,9 @@ RESUME_RESENDS_SYSTEM = ("claude-code",)
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff")
 
 LISTENING, WRITING, ERROR = "listening", "writing", "error"
+# Прогрев сеанса модели на старте (`Participant.warm_view`): те же слова, что у
+# частей старта ассистента (`meet.assist.app.LOADING` и др.).
+WARM_LOADING, WARM_READY, WARM_FAILED = "loading", "ready", "error"
 
 NOTE_INTERRUPTED = ("Твой прошлый ответ прерван новым сообщением пользователя — "
                     "реплики ниже могли уже прийти тебе.")
@@ -272,6 +275,12 @@ class _ConversationSession:
     @property
     def has_context(self) -> bool:
         return bool(getattr(self.conv, "has_context", False))
+
+    async def warm(self) -> str | None:
+        """Поднять процесс заранее, без хода (`Conversation.warm`); диалог
+        без прогрева — готов сразу. None — готов, иначе текст ошибки."""
+        warm = getattr(self.conv, "warm", None)
+        return await warm() if warm is not None else None
 
     async def send(self, text: str, *, images=(), on_text=None, timeout_s: float = TURN_TIMEOUT_S,
                    level: str = consent.NONE, on_event=None):
@@ -623,6 +632,13 @@ class Participant:
         self._info: dict | None = None
         self._session = None
         self._stored_sid: str | None = None
+        self._sid_read = False
+        # Сеанс модели создаётся и поднимается под одним замком: прогрев на
+        # старте (одна хранимая задача) и ход не поднимают процесс дважды.
+        self._session_lock = asyncio.Lock()
+        self._warm_task: asyncio.Future | None = None
+        self._warm_state: str | None = None     # None — прогрева не было; WARM_*
+        self._warm_error: str | None = None
         self._kb_map = ""
         self._deny_paths: list[str] = []
         self._materials = 0
@@ -914,7 +930,8 @@ class Participant:
 
     async def start(self) -> None:
         """Писатель при старте: недописанные ответы убитого процесса →
-        `cancelled`; id сохранённого сеанса провайдера. Модель не зовётся."""
+        `cancelled`; id сохранённого сеанса провайдера; прогрев сеанса
+        (`prewarm`). Модель не зовётся."""
         if self._started:
             return
         self._started = True
@@ -923,14 +940,63 @@ class Participant:
         try:
             if await asyncio.to_thread(has_chat, self._folder):
                 self._emit_chat(await self._io(self._chatlog.close_interrupted))
-            if self.resumable:
-                self._stored_sid = await self._io(self._chatlog.session_id, self.provider)
         except OSError as e:
             self._log(f"агент: журнал не прочитан при старте ({type(e).__name__}: {e})")
+        await self._read_stored_sid()
         await self._save_profile()
         await self._load_info()
+        self.prewarm()
         if self._mode_notice:
             await self._note_mode_change()
+
+    async def _read_stored_sid(self) -> None:
+        """Id сохранённого сеанса провайдера (один раз): с него продолжит и прогрев."""
+        if self._sid_read:
+            return
+        self._sid_read = True
+        if not self.resumable:
+            return
+        try:
+            self._stored_sid = await self._io(self._chatlog.session_id, self.provider)
+        except OSError as e:
+            self._log(f"агент: журнал не прочитан при старте ({type(e).__name__}: {e})")
+
+    def prewarm(self) -> asyncio.Future:
+        """Прогрев сеанса модели без хода — одна хранимая задача (повторный
+        вызов вернёт её же): Claude Code поднимает процесс и рукопожатие
+        ворот. Ход ждёт прогрев (`_session_lock`) и берёт готовый сеанс.
+        Только чтение: журнал встречи прогрев не пишет."""
+        if self._warm_task is None:
+            self._warm_task = asyncio.ensure_future(self._prewarm())
+        return self._warm_task
+
+    async def _prewarm(self) -> None:
+        self._set_warm(WARM_LOADING)
+        await self._read_stored_sid()
+        try:
+            async with self._session_lock:
+                session = await self._ensure_session_locked()
+                error = await session.warm() if hasattr(session, "warm") else None
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — сбой прогрева: ход попробует сам
+            error = f"{type(e).__name__}: {e}"
+        if error:
+            # Ход по-прежнему поднимет процесс сам (прежняя ленивая попытка).
+            self._log(f"агент: не подключился заранее ({_short_reason(error)})")
+        self._set_warm(WARM_FAILED if error else WARM_READY, _short_reason(error) if error else None)
+
+    def _set_warm(self, state: str, error: str | None = None) -> None:
+        if (state, error) != (self._warm_state, self._warm_error):
+            self._warm_state, self._warm_error = state, error
+            self._changed()
+
+    def warm_view(self) -> dict | None:
+        """Прогрев агента для старта (`AssistState.loading_view`): {"state":
+        WARM_*, "error"?}; прогрева не было — None."""
+        if self._warm_state is None:
+            return None
+        return {"state": self._warm_state, **({"error": self._warm_error} if self._warm_error else {})}
 
     async def _note_mode_change(self) -> None:
         """Однократная строка первой сессии после обновления до 0.4: ассистент
@@ -996,6 +1062,8 @@ class Participant:
             turn.task.cancel()
             await asyncio.gather(turn.task, return_exceptions=True)
         pending = list(self._background)
+        if self._warm_task is not None and not self._warm_task.done():
+            pending.append(self._warm_task)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -1187,6 +1255,11 @@ class Participant:
             return []
 
     async def _ensure_session(self):
+        """Сеанс модели для хода; идёт прогрев — дождаться его и взять готовый."""
+        async with self._session_lock:
+            return await self._ensure_session_locked()
+
+    async def _ensure_session_locked(self):
         if self._session is not None and self._session_profile != self.profile:
             # Профиль сменили: у сеанса другие папки и промпт — новый процесс.
             # Claude Code продолжает тот же сеанс (системный промпт он берёт

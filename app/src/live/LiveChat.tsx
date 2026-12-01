@@ -45,7 +45,7 @@ import {
   BookOpen, CircleHelp, Copy, CornerDownRight, FileText, Image as ImageIcon, Info, type LucideIcon, Mic, Paperclip,
   ThumbsDown, ThumbsUp, X,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { plainMarkdown } from "../lib/agentRef";
 import { clock } from "../lib/format";
@@ -66,6 +66,7 @@ import { ConfirmCard } from "./ConfirmCard";
 import { type FeedItem, type Outgoing, REACTIONS, type ToolItem, isFinalAgent } from "./chatModel";
 import type { Source } from "./sources";
 import { ToolRows } from "./ToolRows";
+import { WAITING_MARK, waitingForAgent } from "./types";
 import { type Chat, EXPLAINING } from "./useChat";
 import "./chat.css";
 
@@ -416,7 +417,11 @@ function AttachmentChip({ id, chat }: { id: string; chat: Chat }) {
   );
 }
 
-function UserMessage({ m, chat, out, compact = false }: { m?: ChatMessage; chat: Chat; out?: Outgoing; compact?: boolean }) {
+function UserMessage({ m, chat, out, compact = false, waiting = false }: {
+  m?: ChatMessage; chat: Chat; out?: Outgoing; compact?: boolean;
+  /** Агент ещё подключается, а это сообщение ему пока не ушло. */
+  waiting?: boolean;
+}) {
   const text = m?.text ?? out?.text ?? "";
   const atts = m?.attachments ?? out?.attachments ?? [];
   const time = typeof m?.t === "number" ? clock(m.t) : null;
@@ -440,6 +445,7 @@ function UserMessage({ m, chat, out, compact = false }: { m?: ChatMessage; chat:
       ))}
       {time && !compact && <span className="chat-msg__time num">{time}</span>}
       {out?.state === "sending" && <div className="chat-msg__note">отправляется…</div>}
+      {waiting && out?.state !== "sending" && out?.state !== "failed" && <div className="chat-msg__note">{WAITING_MARK}</div>}
       {out?.state === "failed" && (
         <div className="chat-msg__error" role="alert">
           Не отправлено: {out.error}{" "}
@@ -451,10 +457,13 @@ function UserMessage({ m, chat, out, compact = false }: { m?: ChatMessage; chat:
   );
 }
 
-function Item({ it, chat, onTime, onShow, compact, disabled }: {
+function Item({ it, chat, onTime, onShow, compact, disabled, waiting }: {
   it: FeedItem; chat: Chat; onTime?: (t: number) => void; onShow: (id: string) => void; compact: boolean; disabled: boolean;
+  waiting: ReadonlySet<string>;
 }) {
-  if (it.type === "outgoing") return <UserMessage chat={chat} out={it.out} compact={compact} />;
+  if (it.type === "outgoing") {
+    return <UserMessage chat={chat} out={it.out} compact={compact} waiting={waiting.has(`out:${it.out.client_id}`)} />;
+  }
   const m = it.message;
   if (m.kind === "agent") {
     return (
@@ -477,7 +486,7 @@ function Item({ it, chat, onTime, onShow, compact, disabled }: {
       </li>
     );
   }
-  if (m.kind === "user") return <UserMessage m={m} chat={chat} compact={compact} />;
+  if (m.kind === "user") return <UserMessage m={m} chat={chat} compact={compact} waiting={waiting.has(m.id)} />;
   if (m.kind === "meeting") {
     return <li className="chat-divider" data-id={m.id} data-key={m.id}><span>{m.text || "встреча"}</span></li>;
   }
@@ -524,7 +533,7 @@ function Pinned({ m, chat, onShow, onHide, disabled }: {
   );
 }
 
-export function LiveChat({ chat, onTime, quiet = false, compact = false, disabled = false, empty }: {
+export function LiveChat({ chat, onTime, quiet = false, compact = false, disabled = false, empty, agentLoading = false }: {
   chat: Chat;
   onTime?: (t: number) => void;
   /** «Не отвлекать»: лента не объявляет новое и не считает его. */
@@ -535,6 +544,8 @@ export function LiveChat({ chat, onTime, quiet = false, compact = false, disable
   disabled?: boolean;
   /** Текст пустой ленты. */
   empty?: ReactNode;
+  /** Агент ещё подключается: неотправленные ему сообщения помечены «ждёт агента». */
+  agentLoading?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -544,6 +555,8 @@ export function LiveChat({ chat, onTime, quiet = false, compact = false, disable
   const [atBottom, setAtBottom] = useState(true);
   const seen = useRef<Set<string> | null>(null);
   const ids = agentIds(chat.items);
+  const waiting = useMemo(() => new Set(agentLoading ? waitingForAgent(chat.items) : []),
+    [agentLoading, chat.items]);
   const outCount = chat.state.outbox.length;
   const last = chat.items.at(-1);
   // Строки хода работы у ответов: появилась строка, сменилось состояние, пришла карточка.
@@ -703,7 +716,7 @@ export function LiveChat({ chat, onTime, quiet = false, compact = false, disable
           )}
           {chat.items.map((it) => (
             <Item key={it.type === "message" ? it.message.id : `out:${it.out.client_id}`} it={it} chat={chat}
-              onTime={onTime} onShow={showMessage} compact={compact} disabled={disabled} />
+              onTime={onTime} onShow={showMessage} compact={compact} disabled={disabled} waiting={waiting} />
           ))}
         </ol>
       </div>
