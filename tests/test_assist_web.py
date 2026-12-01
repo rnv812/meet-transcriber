@@ -509,3 +509,27 @@ def test_page_transcript_drops_hidden_duplicates():
                 assert st[2]["transcript"] == ["[00:00:01] Вы: своё"]
 
     _run(scenario())
+
+
+def test_sse_sends_partial_line_per_track_and_its_removal():
+    """Текст, который ещё произносится (поток GigaAM-v4): событие
+    `line_partial` на дорожку, без `id:` и не строкой ленты; при подключении —
+    то, что сейчас на экране; пустой текст — убрать."""
+    async def scenario():
+        state = BusState()
+        state.bus.partial("mic", "Вы", "я думаю", 2.0)
+        async with TestClient(TestServer(build_app(state))) as client:
+            async with client.get("/events") as resp:
+                first = await _read_events(resp, 4)
+                assert ("line_partial", None,
+                        {"track": "mic", "speaker": "Вы", "text": "я думаю", "t": 2.0}) in first
+                state.bus.partial("sys", "Собеседник", "добрый", 3.0)
+                got = await _read_events(resp, 1)
+                assert got == [("line_partial", None,
+                                {"track": "sys", "speaker": "Собеседник", "text": "добрый", "t": 3.0})]
+                state.bus.partial("sys", "Собеседник", "", None)
+                got = await _read_events(resp, 1)
+                assert got == [("line_partial", None, {"track": "sys", "text": ""})]
+        assert state.bus.size() == 0  # не строка шины: ни агенту, ни в журнал
+
+    _run(scenario())

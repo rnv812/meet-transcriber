@@ -271,7 +271,8 @@ def test_live_pick_on_cpu_profile_with_nvidia_uses_gigaam_on_cpu(monkeypatch, tm
     monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
     cfg = settings.Settings.from_raw({"asr": {"language": "ru", "device": "auto"}})
     chosen = live_asr.pick(cfg, log=lambda _l: None)
-    assert isinstance(chosen, live_asr.GigaamLive) and chosen.device == "cpu"
+    # GigaAM-v4 по умолчанию идёт потоком, v3 — окнами: важно, что GigaAM и на процессоре.
+    assert isinstance(chosen, (live_asr.GigaamLive, live_asr.GigaamStream)) and chosen.device == "cpu"
 
 
 def _fake_whisper_models(monkeypatch, *, fail_on_load=False):

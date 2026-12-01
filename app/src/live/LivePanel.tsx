@@ -419,6 +419,20 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
     <StartFailed error={status?.error ?? ""} retryError={retryError} onRetry={retry} onSettings={openModels}
       compact={!open} lead={tempBadge} />
   ) : null;
+  // Реплика свёрнутой строки: текст, который ещё произносится (поток GigaAM-v4,
+  // свежая дорожка), иначе последняя итоговая.
+  const said = live.partial?.at(-1);
+  const lastLine = said ? (
+    <Truncate className="live-last__text live-last__partial" text={`${said.speaker ? `${said.speaker}: ` : ""}${said.text}`}>
+      {said.speaker && <span className="live-feed__who">{said.speaker}</span>}
+      <span>{said.text}</span>
+    </Truncate>
+  ) : last ? (
+    <Truncate className="live-last__text muted" text={`${last.speaker ? `${last.speaker}: ` : ""}${last.text}`}>
+      {last.speaker && <span className="live-feed__who">{last.speaker}</span>}
+      <span>{last.text}</span>
+    </Truncate>
+  ) : null;
   // Свёрнутая строка: последнее сообщение агента, самая важная подсказка или реплика.
   const line = participant ? (
     <button type="button" className="live-last" onClick={() => setExpanded(true)}
@@ -428,12 +442,7 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
           <span className="live-last__kind live-last__kind--agent">Ассистент</span>
           <Truncate className="live-last__text">{agentText(agentLine)}</Truncate>
         </>
-      ) : last ? (
-        <Truncate className="live-last__text muted" text={`${last.speaker ? `${last.speaker}: ` : ""}${last.text}`}>
-          {last.speaker && <span className="live-feed__who">{last.speaker}</span>}
-          <span>{last.text}</span>
-        </Truncate>
-      ) : <span className="live-last__text muted">{asrLoading ? ASR_LOADING : "Ассистент слушает встречу"}</span>}
+      ) : lastLine ?? <span className="live-last__text muted">{asrLoading ? ASR_LOADING : "Ассистент слушает встречу"}</span>}
     </button>
   ) : (
     <button type="button" className={`live-last${shown && isUrgent(shown) ? " live-last--urgent" : ""}`} onClick={openHints}
@@ -443,12 +452,7 @@ export function LivePanel({ endpoint }: { endpoint: Endpoint }) {
           <span className={`live-last__kind live-hint--${shown.kind}`}>{KIND_LABEL[shown.kind]}</span>
           <Truncate className="live-last__text">{shown.text}</Truncate>
         </>
-      ) : last ? (
-        <Truncate className="live-last__text muted" text={`${last.speaker ? `${last.speaker}: ` : ""}${last.text}`}>
-          {last.speaker && <span className="live-feed__who">{last.speaker}</span>}
-          <span>{last.text}</span>
-        </Truncate>
-      ) : <span className="live-last__text muted">{asrLoading ? ASR_LOADING
+      ) : lastLine ?? <span className="live-last__text muted">{asrLoading ? ASR_LOADING
         : live.loaded || participant ? "Реплики появятся, как только их расшифрует ассистент" : "Ассистент подключается…"}</span>}
     </button>
   );

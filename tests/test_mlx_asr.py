@@ -380,7 +380,7 @@ def test_live_pick_mlx_on_mac_for_english(mac_ready, monkeypatch):
     assert chosen.latin_pass is False
     # русский — как раньше: GigaAM
     monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
-    assert isinstance(live_asr.pick(_live_cfg("ru"), log=lambda _l: None), live_asr.GigaamLive)
+    assert isinstance(live_asr.pick(_live_cfg("ru"), log=lambda _l: None), (live_asr.GigaamLive, live_asr.GigaamStream))
 
 
 def test_live_pick_off_mac_keeps_whisper(monkeypatch):

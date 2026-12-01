@@ -13,6 +13,11 @@
   процессе, без запуска ffmpeg на каждое окно (`gigaam_asr.in_process_wav`).
   Окно без речи (Silero VAD) модель не видит вовсе. Подсказок (hotwords) у
   GigaAM нет: термины чинят правила замены и возврат латиницы (`TextFixes`);
+* **GigaAM-v4** (`STREAM_MODELS`) — не окнами, а потоком (`GigaamStream`):
+  звук каждой дорожки идёт в потоковую модель кусками, новый текст —
+  частичной строкой в окно, на паузе или через 15 с речи отрезок
+  закрывается и его слова идут тем же путём, что слова окна. Три сбоя
+  потока подряд — Whisper;
 * **MLX Whisper** (Mac 14+, `meet.mlx_asr`) — на Mac выбрана Whisper-модель
   с чекпоинтом MLX, MLX и чекпоинт на месте (язык встречи не важен,
   `_pick_mac`): короткие окна ~8–10 с на видеоядрах, без меток слов. Не
@@ -216,6 +221,237 @@ class GigaamLive:
             import shutil
 
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+# --- поток GigaAM-v4 --------------------------------------------------------
+
+# Будущий контекст потока: 320 мс — WER 8,5 % при задержке около 0,3 с.
+STREAM_CONTEXT_MS = 320
+
+
+class _TrackStream:
+    """Состояние потока GigaAM одной дорожки: свой `GigaAMStreaming` поверх
+    общей модели потока. Состояние энкодера и декодера живёт в этом объекте,
+    поэтому у каждой дорожки (и у каждой догоняемой) — свой.
+
+    `partial(звук)` → (новый текст, новые законченные слова); `flush()` — то
+    же для конца отрезка; `reset()` — следующий отрезок с нуля. Время слов —
+    от начала отрезка. Ответ двуглавой модели сводится к голове e2e."""
+
+    def __init__(self, model) -> None:
+        from gigaam.streaming import GigaAMStreaming
+
+        self._stream = GigaAMStreaming(model, STREAM_CONTEXT_MS, word_timestamps=True)
+
+    @staticmethod
+    def _parts(result) -> tuple[str, list]:
+        from meet import gigaam_asr
+
+        result = gigaam_asr.e2e_result(result)
+        return str(getattr(result, "text", "") or ""), list(getattr(result, "words", None) or [])
+
+    def partial(self, audio) -> tuple[str, list]:
+        import numpy as np
+        import torch
+
+        wave = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
+        return self._parts(self._stream.transcribe_partial(wave))
+
+    def flush(self) -> tuple[str, list]:
+        return self._parts(self._stream.flush())
+
+    def reset(self) -> None:
+        self._stream.reset_state()
+
+
+def make_stream(model) -> _TrackStream:
+    """Новое состояние потока на общей модели (см. `_TrackStream`)."""
+    return _TrackStream(model)
+
+
+# Модели, у которых живой режим идёт потоком (у v3 потокового режима нет).
+STREAM_MODELS = ("v4_rnnt", "v4_ctc")
+# Отрезок речи без паузы закрывается через столько секунд.
+STREAM_MAX_S = 15.0
+# Частичная строка дорожки — не чаще раза в столько секунд (4 раза в секунду).
+STREAM_PARTIAL_S = 0.25
+# Короткая пауза между словами закрывает отрезок не раньше `min_s` окна
+# GigaAM (строки той же длины, что у окон); пауза не короче этой закрывает и
+# короткий отрезок: «Да.» не ждёт четырёх секунд.
+STREAM_LONG_PAUSE_S = 0.8
+
+
+class LiveStream:
+    """Поток одной дорожки для движка живого режима (`meet.live.LiveEngine`):
+    `push(звук 16 кГц)` → новый текст отрезка, `finish(начало, звук отрезка)`
+    → реплики отрезка во времени записи (как у окна), `reset()` — бросить
+    отрезок. Сбои считает распознаватель: три подряд — Whisper."""
+
+    def __init__(self, owner: "GigaamStream", stream) -> None:
+        self._owner = owner
+        self._stream = stream
+        self._words: list = []
+
+    def push(self, audio) -> str:
+        text, words = self._owner._call(lambda: self._stream.partial(audio))
+        self._words.extend(words)
+        return text
+
+    def finish(self, offset_s: float, audio) -> list:
+        from meet import gigaam_asr
+
+        _text, words = self._owner._call(self._stream.flush)
+        words = self._words + list(words)
+        self.reset()
+        if not self._owner.has_speech(audio):
+            return []  # без речи: на шуме модель выдумывает слова
+        chunk = gigaam_asr.Chunk(offset_s, offset_s + len(audio) / SAMPLE_RATE)
+        return gigaam_asr.to_segments(gigaam_asr.words_of_chunk(chunk, words))
+
+    def reset(self) -> None:
+        self._words = []
+        try:
+            self._stream.reset()
+        except Exception:
+            pass  # состояние и так будет новым у следующего отрезка
+
+
+class GigaamStream:
+    """GigaAM-v4 в живом режиме потоком: звук дорожки идёт в модель кусками,
+    текст появляется по ходу речи (частичная строка), а на паузе отрезок
+    закрывается и его слова проходят прежний путь строки окна.
+
+    Модель потока — своя, не общая с оконным распознаванием (поток меняет
+    настройки энкодера). Состояние — у каждой дорожки своё (`open_stream`),
+    у догоняемой дорожки — тоже своё. Три сбоя потока подряд — Whisper
+    (`fallback`), как у окон. `stream_factory`, `model` и `vad` подменяются в
+    тестах."""
+
+    def __init__(self, model_name: str, device: str = "cpu", *, fallback=None, model=None,
+                 stream_factory=None, vad=None, log=print) -> None:
+        self.model_name = model_name
+        self.device = device
+        self._fallback_factory = fallback
+        self._fallback = None
+        self._model = model
+        self._factory = stream_factory
+        self._vad = vad
+        self._log = log
+        self._errors = 0
+        self.policy = GIGAAM_POLICY
+        self.name = "GigaAM, поток"
+        self.latin_pass = True
+
+    @property
+    def active(self):
+        """Кто сейчас распознаёт: self или запасной Whisper."""
+        return self._fallback or self
+
+    @property
+    def streaming(self) -> bool:
+        """Движок гонит звук потоком; после отката на Whisper — окнами."""
+        return self._fallback is None
+
+    def load(self) -> None:
+        if self._model is None:
+            from meet import gigaam_asr
+
+            device = self.device
+            if device == "cuda" and not _torch_cuda():
+                device = "cpu"
+            try:
+                self._model = gigaam_asr.load(self.model_name, device)
+                self.device = device
+                if device == "cpu":
+                    _limit_cpu_threads()
+            except gigaam_asr.Unavailable as e:
+                self._log(f"живой режим: {e} — распознаёт Whisper")
+                self._switch()
+                return
+        if self._factory is None:
+            model = self._model
+            self._factory = lambda: make_stream(model)
+        self._warm_up()
+        self._log(f"живой режим: распознаёт GigaAM ({self.model_name}, {self.device}) потоком, "
+                  f"контекст {STREAM_CONTEXT_MS} мс")
+
+    def _warm_up(self) -> None:
+        """Первый кусок потока и VAD дорогие — платим при старте."""
+        try:
+            import numpy as np
+
+            noise = (np.random.default_rng(0).normal(0, 0.05, SAMPLE_RATE)).astype(np.float32)
+            self.has_speech(noise)
+            stream = self._factory()
+            stream.partial(noise)
+            stream.flush()
+        except Exception:
+            pass  # прогрев — только ускорение
+
+    def open_stream(self) -> LiveStream:
+        """Новое состояние потока — на дорожку (живую или догоняемую)."""
+        return LiveStream(self, self._factory())
+
+    def has_speech(self, audio) -> bool:
+        import numpy as np
+
+        from meet import gigaam_asr
+
+        audio = np.asarray(audio, dtype=np.float32)
+        if not len(audio) or not np.any(audio):
+            return False
+        return bool((self._vad or gigaam_asr.speech_regions)(audio, SAMPLE_RATE))
+
+    def _call(self, fn):
+        try:
+            got = fn()
+        except Exception as e:
+            self._errors += 1
+            if self._errors >= GIGAAM_MAX_ERRORS and self._fallback_factory is not None \
+                    and self._fallback is None:
+                self._log(f"живой режим: поток GigaAM не распознаёт ({type(e).__name__}: {e}) — "
+                          "дальше распознаёт Whisper")
+                self._switch()
+            raise
+        self._errors = 0
+        return got
+
+    def _switch(self) -> None:
+        if self._fallback_factory is None:
+            raise RuntimeError("GigaAM недоступна, а запасного Whisper нет")
+        self._drop_model()
+        fallback = self._fallback_factory()
+        fallback.load()
+        self._fallback = fallback
+        self.policy = getattr(fallback, "policy", None)  # None — окна Whisper движка
+        self.name = getattr(fallback, "name", "Whisper")
+        self.latin_pass = False
+
+    def transcribe_window(self, audio, *, offset_s: float = 0.0, hotwords: str | None = None,
+                          initial_prompt: str | None = None) -> list:
+        """Окна — только у запасного Whisper (поток окна не распознаёт)."""
+        if self._fallback is None:
+            raise RuntimeError("поток GigaAM распознаёт отрезками, а не окнами")
+        return self._fallback.transcribe_window(audio, offset_s=offset_s, hotwords=hotwords,
+                                                initial_prompt=initial_prompt)
+
+    set_cpu_threads = GigaamLive.set_cpu_threads
+
+    def _drop_model(self) -> None:
+        self._factory = None
+        GigaamLive._drop_model(self)
+
+    def unload(self) -> None:
+        if self._fallback is not None:
+            self._fallback.unload()
+        self._drop_model()
+
+
+def gigaam_recognizer(name: str, device: str, *, fallback, log):
+    """Распознаватель GigaAM живого режима: v4 — потоком, v3 — окнами."""
+    if name in STREAM_MODELS:
+        return GigaamStream(name, device, fallback=fallback, log=log)
+    return GigaamLive(name, device, fallback=fallback, log=log)
 
 
 # Окна MLX Whisper: короче, чем у Whisper на процессоре (видеоядра
@@ -452,6 +688,50 @@ def _looks_missing(error: BaseException) -> bool:
     return False
 
 
+class _WithLanguage:
+    """Модель Multilingual-v2 с языком встречи: окна живого режима зовут
+    `transcribe(путь, word_timestamps=…)`, язык добавляется здесь."""
+
+    def __init__(self, model, language: str) -> None:
+        self._model = model
+        self._language = language
+
+    def transcribe(self, path, word_timestamps=False, **kw):
+        kw.setdefault("language", self._language)
+        return self._model.transcribe(path, word_timestamps=word_timestamps, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+
+class MultilingualLive(GigaamLive):
+    """GigaAM Multilingual-v2 в живом режиме — окнами, с явным языком встречи
+    (сама модель язык не определяет)."""
+
+    def __init__(self, model_name: str, device: str = "cpu", *, language: str, **kw) -> None:
+        super().__init__(model_name, device, **kw)
+        self.language = language
+
+    def load(self) -> None:
+        super().load()
+        if self._model is not None and not isinstance(self._model, _WithLanguage):
+            self._model = _WithLanguage(self._model, self.language)
+
+
+def _multilingual_live(cfg, language: str, whisper, log):
+    """Явный язык встречи не русский: Multilingual-v2, если она выбрана для
+    записей не на русском, знает этот язык и скачана; иначе Whisper."""
+    from meet import asr, gigaam_asr
+
+    name = gigaam_asr.MULTILINGUAL_MODEL
+    if (getattr(cfg.asr, "foreign_model", None) == name and language in gigaam_asr.MULTILINGUAL_LANGUAGES
+            and gigaam_asr.installed() and gigaam_asr.downloaded(name)):
+        device = asr.resolve_device(cfg.asr.device)
+        return MultilingualLive(name, device, language=language, fallback=whisper, log=log)
+    log(f"живой режим: язык распознавания «{language}» — распознаёт Whisper")
+    return whisper()
+
+
 def _gigaam_live(cfg, whisper, log):
     """GigaAM живого режима: нет в движке или модель не скачана — Whisper."""
     from meet import asr, gigaam_asr
@@ -465,7 +745,7 @@ def _gigaam_live(cfg, whisper, log):
             "(скачать: «Распознавание» → «Модели распознавания»)")
         return whisper()
     device = asr.resolve_device(cfg.asr.device)
-    return GigaamLive(name, device, fallback=whisper, log=log)
+    return gigaam_recognizer(name, device, fallback=whisper, log=log)
 
 
 def _pick_mac(cfg, language: str, whisper, log):
@@ -513,6 +793,5 @@ def pick(cfg=None, *, log=print):
     if plat.is_macos():
         return _pick_mac(cfg, language, whisper, log)
     if language != "ru":
-        log(f"живой режим: язык распознавания «{language}» — распознаёт Whisper")
-        return whisper()
+        return _multilingual_live(cfg, language, whisper, log)
     return _gigaam_live(cfg, whisper, log)

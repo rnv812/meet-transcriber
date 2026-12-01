@@ -8,6 +8,19 @@
 
 import type { FeedItem } from "./chatModel";
 
+/**
+ * Текст дорожки, который ещё произносится (`event: line_partial`, поток
+ * GigaAM-v4): по строке на дорожку (`sys`, `mic`), подписан так же, как
+ * итоговая строка; пустой `text` — убрать. В ленту строк не входит.
+ */
+export type LinePartial = { track: string; speaker: string; text: string; t: number | null };
+
+/** Частичные строки после события: дорожка с новым текстом — в конец (свежая — последней). */
+export function nextPartial(cur: LinePartial[], p: LinePartial): LinePartial[] {
+  const rest = cur.filter((x) => x.track !== p.track);
+  return p.text ? [...rest, p] : rest.length === cur.length ? cur : rest;
+}
+
 export type LoadingState = "loading" | "ready" | "error";
 export type LoadingPart = { state: LoadingState; error?: string };
 export type Loading = { asr?: LoadingPart; voices?: LoadingPart; agent?: LoadingPart };

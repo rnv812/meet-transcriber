@@ -103,6 +103,8 @@ class H(BaseHTTPRequestHandler):
             data = json.dumps({"t": "00:0%d" % i, "speaker": "Демьян", "text": "реплика %d" % i},
                               ensure_ascii=False)
             self.wfile.write(("event: line\nid: %d\ndata: %s\n\n" % (i, data)).encode("utf-8"))
+        self.wfile.write('event: line_partial\ndata: {"track": "sys", "speaker": "Собеседник", '
+                         '"text": "добрый", "t": 3.0}\n\n'.encode("utf-8"))
         self.wfile.flush()
         try:
             while not stop.is_set():
@@ -802,6 +804,9 @@ def test_events_relay_passes_last_event_id_and_filters(make_live, tmp_path):
         first = _read_block(stream)  # неизвестное событие (debug) не ретранслируется
         assert first.startswith("event: line\nid: 1\n") and "реплика 1" in first
         assert "id: 2\n" in _read_block(stream)
+        # Текст, который ещё произносится (поток GigaAM-v4), — тоже окну.
+        partial = _read_block(stream)
+        assert partial.startswith("event: line_partial\n") and "добрый" in partial
         # Комментарии-пинги заглушки клиенту не нужны.
         assert stream.get(timeout=0.2) is None
         live.stop()

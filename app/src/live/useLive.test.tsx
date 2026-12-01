@@ -295,3 +295,27 @@ test("без метки сеанса карта голосов заменяет�
   act(() => second.emit("voices", { rev: 0, speakers: {}, hidden: [] }));
   expect(result.current.lines[0]!.speaker).toBe("Собеседник");
 });
+
+test("частичная строка: своя на дорожку, пустой текст её убирает, в ленту строк не попадает", () => {
+  const { result } = renderHook(() => useLive(ep));
+  const es = liveSources().at(-1)!;
+  act(() => es.emit("line_partial", { track: "sys", speaker: "Собеседник", text: "добрый", t: 3 }));
+  act(() => es.emit("line_partial", { track: "mic", speaker: "Вы", text: "я", t: 4 }));
+  act(() => es.emit("line_partial", { track: "sys", speaker: "Собеседник", text: "добрый день", t: 3 }));
+  expect(result.current.partial).toEqual([
+    { track: "mic", speaker: "Вы", text: "я", t: 4 },
+    { track: "sys", speaker: "Собеседник", text: "добрый день", t: 3 },
+  ]);
+  expect(result.current.lines).toEqual([]);
+  act(() => es.emit("line", { t: 3, speaker: "Собеседник", text: "Добрый день." }, 0));
+  act(() => es.emit("line_partial", { track: "sys", text: "" }));
+  expect(result.current.partial).toEqual([{ track: "mic", speaker: "Вы", text: "я", t: 4 }]);
+  expect(result.current.lines.map((l) => l.text)).toEqual(["Добрый день."]);
+});
+
+test("без частичного текста (окна, Whisper) частичных строк нет", () => {
+  const { result } = renderHook(() => useLive(ep));
+  const es = liveSources().at(-1)!;
+  act(() => es.emit("line", { t: 1, speaker: "Демьян", text: "реплика" }, 0));
+  expect(result.current.partial).toEqual([]);
+});

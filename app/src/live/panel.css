@@ -96,6 +96,8 @@ html, body { background: transparent; }
 .live-last--urgent { box-shadow: inset 3px 0 0 var(--info); }
 .live-last__text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .live-last__text .live-feed__who { margin-right: 6px; }
+/* Текст, который ещё произносится (поток GigaAM-v4): серым. */
+.live-last__partial, .live-last__partial .live-feed__who { color: var(--ink-3); }
 
 /* Свёрнутая, карточка под шапкой (MeetLiveMini): вопрос вам, «Догоняю»,
    «Не удалось запустить». Высота свёрнутого окна — 120 (live_panel.rs): под

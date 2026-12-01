@@ -141,9 +141,10 @@ REQUEST_TIMEOUT_S = 5.0
 ASK_TIMEOUT_S = 240.0  # вопрос — вызов модели (у ребёнка до 180 с) плюс дослив окна
 RELAY_THREAD = "meet-live-relay"
 # `voices` — подписи голосов задним числом и спрятанные дубли (meet.assist.web);
-# `chat_snapshot`, `chat`, `chat_partial`, `agent` — чат агента-участника (V4).
+# `chat_snapshot`, `chat`, `chat_partial`, `agent` — чат агента-участника (V4);
+# `line_partial` — текст дорожки, который ещё произносится (поток GigaAM-v4).
 RELAYED_EVENTS = ("state", "line", "qa", "qa_partial", "voices",
-                  "chat_snapshot", "chat", "chat_partial", "agent")
+                  "chat_snapshot", "chat", "chat_partial", "agent", "line_partial")
 # Разбор файла, приложенного к чату (`/chat/attach`): у ребёнка до 90 с.
 ATTACH_TIMEOUT_S = 100.0
 ERROR_MAX_CHARS = 300

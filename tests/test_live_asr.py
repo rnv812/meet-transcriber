@@ -324,3 +324,101 @@ def test_live_threads_on_mac_are_perf_cores_minus_two_but_at_least_two(monkeypat
     monkeypatch.setattr(plat, "mac_perf_cores", lambda run=None: None)
     monkeypatch.setattr("os.cpu_count", lambda: 20)
     assert live_asr._default_threads() == 8  # Windows: как раньше
+
+
+# --- Multilingual-v2: живой режим с явным языком не ru ---------------------------
+
+
+def _foreign_cfg(language="en", foreign="multilingual_v2_rnnt"):
+    return settings.Settings.from_raw({"assist": {}, "asr": {"language": language, "foreign_model": foreign}})
+
+
+def test_pick_multilingual_for_an_explicit_foreign_language(whisper, monkeypatch, windows_asr):
+    monkeypatch.setattr(gigaam_asr, "installed", lambda: True)
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
+    chosen = pick(_foreign_cfg("de"), log=lambda _l: None)
+    assert isinstance(chosen, GigaamLive) and chosen.policy == GIGAAM_POLICY
+    assert chosen.model_name == gigaam_asr.MULTILINGUAL_MODEL and chosen.language == "de"
+
+
+@pytest.mark.parametrize("why,cfg,downloaded", [
+    ("не выбрана", {"foreign": "whisper"}, True),
+    ("не скачана", {}, False),
+    ("язык не из её списка", {"language": "ja"}, True),
+    ("язык определяется по записи", {"language": "auto"}, True),
+])
+def test_pick_whisper_for_foreign_language_otherwise(whisper, monkeypatch, windows_asr, why, cfg, downloaded):
+    monkeypatch.setattr(gigaam_asr, "installed", lambda: True)
+    monkeypatch.setattr(gigaam_asr, "downloaded",
+                        lambda name: downloaded or name != gigaam_asr.MULTILINGUAL_MODEL)
+    chosen = pick(_foreign_cfg(**cfg), log=lambda _l: None)
+    assert isinstance(chosen, FakeWhisper), why
+
+
+class FakeMultiModel(FakeDualModel):
+    """Multilingual-v2: двуглавая, принимает язык."""
+
+    def __init__(self):
+        super().__init__()
+        self.languages = []
+
+    def transcribe(self, path, word_timestamps=False, *, language=None):
+        self.languages.append(language)
+        return super().transcribe(path, word_timestamps)
+
+
+def test_multilingual_windows_carry_the_language():
+    model = FakeMultiModel()
+    g = live_asr.MultilingualLive("multilingual_v2_rnnt", "cpu", language="en", fallback=FakeWhisper,
+                                  model=model, vad=lambda audio, sr: [(0.0, 1.0)], log=lambda _l: None)
+    g.load()
+    try:
+        audio = (np.sin(np.arange(3 * SR) / 10) * 0.3).astype(np.float32)
+        segs = g.transcribe_window(audio, offset_s=10.0)
+    finally:
+        g.unload()
+    assert [s.text for s in segs] == ["Добрый день.", "Начнём"]
+    assert model.languages and model.languages[-1] == "en"
+
+
+@pytest.mark.parametrize("model", ["v4_rnnt", "v4_ctc"])
+def test_pick_stream_for_gigaam_v4(whisper, monkeypatch, model):
+    """GigaAM-v4 в живом режиме — потоком (текст по ходу речи)."""
+    monkeypatch.setattr(gigaam_asr, "installed", lambda: True)
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
+    cfg = settings.Settings.from_raw({"asr": {"language": "ru", "gigaam_model": model}})
+    chosen = pick(cfg, log=lambda _l: None)
+    assert isinstance(chosen, live_asr.GigaamStream) and chosen.streaming
+    assert chosen.model_name == model and chosen.policy == GIGAAM_POLICY
+
+
+@pytest.mark.parametrize("raw", [
+    {"asr": {"language": "ru", "gigaam_model": "v3_e2e_rnnt"}},
+    {"asr": {"language": "ru", "gigaam_model": "v3_e2e_ctc"}},
+    {"asr": {"language": "ru", "gigaam_model": "v4_rnnt"}, "assist": {"live_asr": "whisper"}},
+])
+def test_whisper_and_v3_stay_with_windows(whisper, monkeypatch, raw):
+    monkeypatch.setattr(gigaam_asr, "installed", lambda: True)
+    monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
+    chosen = pick(settings.Settings.from_raw(raw), log=lambda _l: None)
+    assert not getattr(chosen, "streaming", False)
+    assert isinstance(chosen, (GigaamLive, FakeWhisper))
+
+
+def test_stream_load_failure_falls_back_to_whisper(whisper, monkeypatch):
+    def broken(name, device="cpu", on_line=None):
+        raise gigaam_asr.Unavailable("GigaAM не загрузилась")
+
+    monkeypatch.setattr(gigaam_asr, "load", broken)
+    logs = []
+    asr_ = live_asr.GigaamStream("v4_rnnt", "cpu", fallback=whisper_factory(whisper), log=logs.append)
+    asr_.load()
+    assert asr_.streaming is False and isinstance(asr_.active, FakeWhisper) and asr_.active.loaded
+    assert any("Whisper" in line for line in logs)
+
+
+def whisper_factory(made):
+    def make():
+        made.append(FakeWhisper())
+        return made[-1]
+    return make

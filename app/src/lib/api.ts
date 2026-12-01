@@ -11,6 +11,7 @@
 import { IS_MAC } from "./platform";
 import { inTauri, invoke } from "./shell";
 import type { SegmentWords } from "./words";
+import type { LinePartial } from "../live/types";
 import type {
   AgentFrequency, AgentFrequencyLabel, AgentFrequencyResult, AgentInfo, AgentProfile, AgentProfileResult, AgentYoloResult, ChatAttachResult, ChatEvent, ChatPartial, ChatPost,
   ChatPostResult, ChatReaction, ChatSnapshot, ContinueChatResult, KbDocs, RecordingChat,
@@ -980,6 +981,8 @@ export function openLiveEvents(
     onChatPartial?: (p: ChatPartial) => void;
     /** Что с агентом (то же, что `state.agent`). */
     onAgent?: (a: AgentInfo) => void;
+    /** Текст дорожки, который ещё произносится (поток GigaAM-v4); пустой текст — убрать. */
+    onLinePartial?: (p: LinePartial) => void;
     onError?: (closed: boolean) => void;
   },
 ): { close: () => void } {
@@ -1041,6 +1044,15 @@ export function openLiveEvents(
   source.addEventListener("agent", (m) => {
     const data = parseEvent((m as MessageEvent<string>).data) as AgentInfo | null;
     if (data && typeof data === "object" && typeof data.state === "string") handlers.onAgent?.(data);
+  });
+  source.addEventListener("line_partial", (m) => {
+    const data = parseEvent((m as MessageEvent<string>).data) as Partial<LinePartial> | null;
+    if (!data || typeof data.track !== "string" || typeof data.text !== "string") return;
+    handlers.onLinePartial?.({
+      track: data.track, text: data.text,
+      speaker: typeof data.speaker === "string" ? data.speaker : "",
+      t: typeof data.t === "number" ? data.t : null,
+    });
   });
   source.onerror = () => handlers.onError?.(source.readyState === EventSource.CLOSED);
   return { close: () => source.close() };

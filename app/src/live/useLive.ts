@@ -23,6 +23,11 @@
  * только к строкам того же ассистента (`session`): строка помнит, от какого
  * ассистента пришла.
  *
+ * Текст, который ещё произносится (поток GigaAM-v4), приходит событием
+ * `line_partial` — по строке на дорожку; итоговая строка приходит обычной
+ * `line`, а частичная убирается пустым текстом. Ассистент шлёт его не чаще 4
+ * раз в секунду на дорожку.
+ *
  * Действие с подсказкой (закрепить, скрыть) видно сразу, до ответа
  * ассистента: оно лежит поверх его состояния, пока следующее `state` не
  * пришло; не дошло — откатывается.
@@ -34,7 +39,7 @@ import { type Endpoint, liveAsk, liveHint, liveTask, openLiveEvents } from "../l
 import { errorText } from "../lib/format";
 import type { AgentInfo, LiveCatchup, LiveHint, LiveMic, LiveLine, LiveQa, LiveQuick, LiveSummary } from "../lib/types";
 import { EMPTY_SUMMARY } from "./liveModel";
-import { type Loading, type WithLoading, loadingOf } from "./types";
+import { type LinePartial, type Loading, type WithLoading, loadingOf, nextPartial } from "./types";
 import type { ChatSink } from "./useChat";
 
 export const MAX_LINES = 300;
@@ -93,6 +98,11 @@ export type Live = {
   agent?: AgentInfo | null;
   /** Что догружается после готовности (распознавание, голоса, агент); null — всё готово или старый ассистент. */
   loading?: Loading | null;
+  /**
+   * Текст, который ещё произносится (поток GigaAM-v4): по строке на дорожку,
+   * свежая — последней; окнами (Whisper, v3) — пусто.
+   */
+  partial?: LinePartial[];
   /** История вопросов (у ассистента); у ответа, который пишется, — `partial`. */
   qa: LiveQa[];
   /** Хоть одно `state` пришло: дальше новое — действительно новое. */
@@ -196,6 +206,7 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
   const [askError, setAskError] = useState<string | null>(null);
   const [hintError, setHintError] = useState<{ id: string; text: string; action?: HintAction } | null>(null);
   const [voices, setVoices] = useState<Voices>(NO_VOICES);
+  const [partial, setPartial] = useState<LinePartial[]>([]);
   const lastId = useRef(-1);
   const session = useRef<string | undefined>(undefined);
   const askSeq = useRef(0);
@@ -221,6 +232,8 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
       setError(null);
     };
     const connect = () => {
+      // Новый поток пришлёт то, что сейчас произносится, заново.
+      setPartial([]);
       stream = openLiveEvents(ep, {
         onState: (s) => {
           alive();
@@ -262,6 +275,10 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
           }
           const from = session.current;
           setLines((cur) => addLine(cur, { ...line, id, ...(from ? { session: from } : {}) }));
+        },
+        onLinePartial: (p) => {
+          alive();
+          setPartial((cur) => nextPartial(cur, p));
         },
         onVoices: (v) => {
           alive();
@@ -342,7 +359,7 @@ export function useLive(ep: Endpoint | null, active = true, chat?: ChatSink): Li
   );
 
   return {
-    status, lines: linesView, digest, summary, hints: withPending(hints, pending), hintsEnabled, quietDefault, catchup, mic, agent,
+    status, lines: linesView, partial, digest, summary, hints: withPending(hints, pending), hintsEnabled, quietDefault, catchup, mic, agent,
     loading, qa: qaView, loaded, error,
     asking, askError, hintError, ask, hint, setTask,
   };

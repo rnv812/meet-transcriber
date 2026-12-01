@@ -25,6 +25,8 @@
 .live-feed__text { color: var(--ink); overflow-wrap: anywhere; }
 .live-feed__who { margin-right: 6px; color: var(--ink); font-weight: 600; }
 .live-feed__empty { font-size: var(--text-xs); }
+/* Текст, который ещё произносится (поток GigaAM-v4): серым, без анимации. */
+.live-feed__partial .live-feed__text, .live-feed__partial .live-feed__who { color: var(--ink-3); }
 .live-feed__hint { flex: none; margin: 0 0 4px; font-size: var(--text-xs); }
 
 .live-ask { display: flex; flex-direction: column; gap: 6px; }

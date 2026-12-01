@@ -34,6 +34,10 @@ CATCHUP_THREADS = 4
 # убит посреди догонялки — они не пропадут; слияние — в конце или при новом
 # включении ассистента в эту запись).
 CATCHUP_SIDE = "live_transcript.catchup.md"
+# Поток (GigaAM-v4): звук дорожки уходит в модель кусками не длиннее этого —
+# между кусками проверяется пауза; догонялка читает в очередь по столько.
+STREAM_SLICE_S = 1.0
+STREAM_CATCHUP_S = 2.0
 # Перезапись ленты не прошла (файл держит другой процесс) — повтор через
 # REWRITE_RETRY_S, дальше пауза удваивается до REWRITE_RETRY_MAX_S.
 REWRITE_RETRY_S = 1.0
@@ -348,7 +352,7 @@ class LiveEngine:
                  on_entry=None, out_root=None, mic_device=_FROM_SETTINGS,
                  output_device=_FROM_SETTINGS, text_fixes=None, log=print,
                  tap_connect=None, on_source_end=None, on_relabel=None, on_hide=None,
-                 live_dedupe: bool = False) -> None:
+                 live_dedupe: bool = False, on_partial=None) -> None:
         # Имя владельца микрофона — из настроек, как и в офлайн-проходе, чтобы
         # живая лента и точный транскрипт называли человека одинаково. Оттуда
         # же — выбранные микрофон и устройство вывода (None — системные).
@@ -377,6 +381,9 @@ class LiveEngine:
         self.on_relabel = on_relabel
         # Колбэк ([номер строки у on_entry]): показанные строки-дубли спрятать.
         self.on_hide = on_hide
+        # Колбэк (дорожка, подпись, текст, t): текст, который ещё произносится
+        # (поток GigaAM-v4); пустой текст — убрать. Не строка ленты.
+        self.on_partial = on_partial
         # Колбэк (текст): подписи собеседников уточнились — заметка агенту
         # (он видит строки с подписью на момент выдачи). Ставит ассистент.
         self.on_voices_note = None
@@ -575,25 +582,11 @@ class LiveEngine:
 
     def _recognize(self, fname: str, tr: dict, mono, start_s: float, pad_only: bool,
                    catchup: bool = False) -> None:
-        import numpy as np
-
         from meet.asr import drop_hallucinations
-        from meet.audio import apply_gain, compute_gain, resample_to_16k
 
         if not len(mono) or pad_only:
             return  # окно из одной доливки тишины: речи там нет
-        audio = resample_to_16k(mono, tr["rate"])
-        if tr["normalize"]:
-            # Гейн far-end калибруем один раз и фиксируем — по первому окну с
-            # реальной энергией (тихое стартовое окно дало бы gain=1.0 на всю
-            # встречу). Мерим по звуку, без доливки тишины: нули паузы
-            # занизили бы RMS. Точная нормализация — в офлайн-проходе.
-            voiced = audio[audio != 0]
-            rms = float(np.sqrt(np.mean(np.square(voiced)))) if len(voiced) else 0.0
-            if tr["gain"] is None and rms >= CALIBRATION_MIN_RMS:
-                tr["gain"] = compute_gain(voiced)
-            audio = apply_gain(
-                audio, tr["gain"] if tr["gain"] is not None else compute_gain(voiced))
+        audio = self._prepare(tr, mono)
         started = time.perf_counter()
         segs = drop_hallucinations(
             self._transcriber.transcribe_window(
@@ -606,6 +599,32 @@ class LiveEngine:
         self.stats["audio_s"] += len(audio) / WINDOW_RATE
         self.stats["asr_s"] += spent
         self.stats["times"].append(round(spent, 3))
+        self._deliver(fname, tr, audio, segs, start_s, catchup)
+
+    def _prepare(self, tr: dict, mono):
+        """Звук дорожки → 16 кГц моно, у собеседников — с гейном far-end."""
+        import numpy as np
+
+        from meet.audio import apply_gain, compute_gain, resample_to_16k
+
+        audio = resample_to_16k(mono, tr["rate"])
+        if tr["normalize"]:
+            # Гейн far-end калибруем один раз и фиксируем — по первому окну с
+            # реальной энергией (тихое стартовое окно дало бы gain=1.0 на всю
+            # встречу). Мерим по звуку, без доливки тишины: нули паузы
+            # занизили бы RMS. Точная нормализация — в офлайн-проходе.
+            voiced = audio[audio != 0]
+            rms = float(np.sqrt(np.mean(np.square(voiced)))) if len(voiced) else 0.0
+            if tr["gain"] is None and rms >= CALIBRATION_MIN_RMS:
+                tr["gain"] = compute_gain(voiced)
+            audio = apply_gain(
+                audio, tr["gain"] if tr["gain"] is not None else compute_gain(voiced))
+        return audio
+
+    def _deliver(self, fname: str, tr: dict, audio, segs: list, start_s: float,
+                 catchup: bool = False) -> None:
+        """Распознанные реплики окна или отрезка потока (`audio` — его звук
+        16 кГц с начала `start_s`) → правила текста, голоса, дубли, лента."""
         if segs and self._text_fixes is not None:
             segs = self._text_fixes(segs, latin=getattr(self._transcriber, "latin_pass", False))
         if segs:
@@ -813,7 +832,11 @@ class LiveEngine:
 
     def _windows(self, final: bool) -> int:
         """Распознать созревшие окна дорожек по очереди (по окну за круг —
-        дорожки не ждут друг друга). → сколько окон распознано."""
+        дорожки не ждут друг друга). → сколько окон распознано. Поток
+        (GigaAM-v4) — без окон: весь накопленный звук дорожек — в поток."""
+        if self._streaming():
+            return sum(self._stream_track(fname, tr, final) for fname, tr in self._tracks.items())
+        self._drop_streams()
         done = 0
         while True:
             progressed = False
@@ -826,6 +849,150 @@ class LiveEngine:
                 done += 1
             if not progressed:
                 return done
+
+    # --- поток (GigaAM-v4, meet.live_asr.GigaamStream) -------------------
+
+    def _streaming(self) -> bool:
+        return getattr(self._transcriber, "streaming", False) is True
+
+    def _drop_streams(self) -> None:
+        """Распознаватель ушёл с потока на окна (откат на Whisper): открытые
+        отрезки бросаем, частичные строки убираем."""
+        for fname, tr in self._tracks.items():
+            tr.pop("stream", None)
+            if tr.pop("utt", None) is not None:
+                self._partial(fname, None)
+
+    def _stream_track(self, fname: str, tr: dict, final: bool, catchup: bool = False) -> int:
+        """Звук очереди дорожки — в её поток кусками до STREAM_SLICE_S; после
+        куска отрезок закрывается на паузе или через STREAM_MAX_S (строка —
+        прежним путём окна), иначе — частичная строка. `final` — закрыть и
+        открытый отрезок. → сколько отрезков закрыто."""
+        import numpy as np
+
+        from meet.live_asr import STREAM_MAX_S
+
+        rate = tr["rate"]
+        done = 0
+        if not catchup:
+            have = tr["pending_n"] / rate
+            if have >= self.policy.behind_s:
+                self._live_lag = True  # поток отстал — догонялка подождёт
+            if have > BACKLOG_MAX_S and tr["pos"] >= tr.get("protect_until", 0.0):
+                # Как у окон: старый звук пропускаем. Отрезок закрываем до
+                # пропуска — время его слов считается от его начала подряд.
+                if tr.get("utt") is not None:
+                    done += self._close_utt(fname, tr, catchup)
+                skip = have - self.policy.merge_s
+                self._take(tr, skip)
+                self.stats["skipped_s"] += skip
+                self._log(f"живой режим: распознавание не успевает — пропущено {skip:.0f} с звука")
+        while tr["pending_n"]:
+            mono, start, pad_only = self._take(tr, STREAM_SLICE_S)
+            utt = tr.get("utt")
+            if utt is None:
+                if pad_only or not np.any(mono):
+                    continue  # тишина между репликами: поток её не ждёт
+                utt = tr["utt"] = {"start": start, "parts": [], "n": 0, "text": "",
+                                   "shown": "", "at": None}
+            audio = self._prepare(tr, mono)
+            stream = tr.get("stream")
+            if stream is None:
+                stream = tr["stream"] = self._transcriber.open_stream()
+            started = time.perf_counter()
+            try:
+                text = stream.push(audio)
+            except Exception:
+                # Отрезок с дырой не собрать: бросаем его, сбой считает распознаватель.
+                tr.pop("utt", None)
+                stream.reset()
+                if not catchup:
+                    self._partial(fname, None)
+                raise
+            self.stats["audio_s"] += len(audio) / WINDOW_RATE
+            self.stats["asr_s"] += time.perf_counter() - started
+            utt["parts"].append(audio)
+            utt["n"] += len(audio)
+            utt["text"] += text
+            if utt["n"] >= STREAM_MAX_S * WINDOW_RATE or self._paused(utt):
+                done += self._close_utt(fname, tr, catchup)
+            elif not catchup:
+                self._show_partial(fname, utt)
+        if tr.get("utt") is not None:
+            if final:
+                done += self._close_utt(fname, tr, catchup)
+            elif not catchup:
+                self._show_partial(fname, tr["utt"])
+        return done
+
+    def _paused(self, utt: dict) -> bool:
+        """Отрезок кончился паузой: тихих кадров в конце (в мере `find_pause`:
+        кадры FRAME_S, тише доли медианной громкости отрезка) не меньше
+        PAUSE_S, когда отрезок длиннее `min_s` окна, или не меньше
+        STREAM_LONG_PAUSE_S — у любого."""
+        import numpy as np
+
+        from meet.gigaam_asr import FRAME_S, PAUSE_S, _frame_energy, _quiet_level
+        from meet.live_asr import STREAM_LONG_PAUSE_S
+
+        audio = np.concatenate(utt["parts"]) if len(utt["parts"]) > 1 else utt["parts"][0]
+        energy = _frame_energy(audio, WINDOW_RATE)
+        if not len(energy):
+            return False
+        loud = np.flatnonzero(energy > _quiet_level(energy))
+        quiet_s = (len(energy) - (loud[-1] + 1 if len(loud) else 0)) * FRAME_S
+        if quiet_s >= STREAM_LONG_PAUSE_S:
+            return True
+        return quiet_s >= PAUSE_S and utt["n"] / WINDOW_RATE >= self.policy.min_s
+
+    def _close_utt(self, fname: str, tr: dict, catchup: bool) -> int:
+        """Конец отрезка: хвост слов из потока, реплики — прежним путём окна."""
+        import numpy as np
+
+        from meet.asr import drop_hallucinations
+
+        utt = tr.pop("utt")
+        audio = np.concatenate(utt["parts"]) if len(utt["parts"]) > 1 else utt["parts"][0]
+        started = time.perf_counter()
+        try:
+            segs = drop_hallucinations(tr["stream"].finish(utt["start"], audio))
+        except Exception:
+            tr["stream"].reset()
+            raise
+        finally:
+            if not catchup and utt["shown"]:
+                self._partial(fname, None)
+        spent = time.perf_counter() - started
+        self.stats["windows"] += 1
+        self.stats["asr_s"] += spent
+        self.stats["times"].append(round(spent, 3))
+        self._deliver(fname, tr, audio, segs, utt["start"], catchup)
+        return 1
+
+    def _show_partial(self, fname: str, utt: dict) -> None:
+        """Новый текст открытого отрезка — частичной строкой, не чаще
+        STREAM_PARTIAL_S на дорожку."""
+        from meet.live_asr import STREAM_PARTIAL_S
+
+        text = utt["text"].strip()
+        if not text or text == utt["shown"]:
+            return
+        now = self._clock()
+        if utt["at"] is not None and now - utt["at"] < STREAM_PARTIAL_S:
+            return
+        utt["shown"], utt["at"] = text, now
+        self._partial(fname, (round(utt["start"], 2), text))
+
+    def _partial(self, fname: str, got: tuple | None) -> None:
+        """Частичная строка дорожки (`on_partial(дорожка, подпись, текст, t)`;
+        пустой текст — убрать). Не строка ленты: ни в файл, ни в шину, ни агенту."""
+        if self.on_partial is None:
+            return
+        t, text = got if got is not None else (None, "")
+        try:
+            self.on_partial(fname.removesuffix(".wav"), self.SPEAKERS.get(fname, fname), text, t)
+        except Exception:
+            pass  # потребитель не должен валить запись
 
     def step(self) -> int:
         """Такт рабочего потока: забрать звук, распознать созревшие окна."""
@@ -1248,12 +1415,13 @@ class LiveEngine:
         self._log(f"догоняю начало встречи: {self._catch_info['total_s']:.0f} с звука дорожек")
         return True
 
-    def _fill(self, tr: dict) -> None:
+    def _fill(self, tr: dict, target: float | None = None) -> None:
         """Очередь догоняемой дорожки — на одно обычное окно с запасом (окна
         обычной длины: кусок догонялки короткий, живой звук ждёт его меньше),
-        из ffmpeg."""
+        из ffmpeg; `target` — своя длина очереди (поток), секунды."""
         policy = self.policy
-        target = policy.max_s + policy.min_s
+        if target is None:
+            target = policy.max_s + policy.min_s
         need = target - tr["pending_n"] / tr["rate"]
         reader = tr["reader"]
         if need > 0 and not reader.eof:
@@ -1278,18 +1446,35 @@ class LiveEngine:
                 # Дорожки — вровень по времени: лента начала встречи идёт по порядку.
                 key = min(left, key=lambda k: self._catch[k]["pos"])
                 tr = self._catch[key]
-                self._fill(tr)
-                window = self._next_window(tr, final=tr["reader"].eof)
-                if window is None:
-                    if tr["reader"].eof:
-                        tr["done"] = True
-                        tr["reader"].close()
+                if self._streaming():
+                    self._catch_stream(key, tr)
                 else:
-                    self._recognize(key, tr, *window, catchup=True)
+                    tr.pop("stream", None)
+                    tr.pop("utt", None)
+                    self._fill(tr)
+                    window = self._next_window(tr, final=tr["reader"].eof)
+                    if window is None:
+                        if tr["reader"].eof:
+                            tr["done"] = True
+                            tr["reader"].close()
+                    else:
+                        self._recognize(key, tr, *window, catchup=True)
             self._catchup_changed()
             if time.perf_counter() >= deadline:
                 return True
         return bool(self._catch)
+
+    def _catch_stream(self, key: str, tr: dict) -> None:
+        """Кусок догонялки потоком: своё состояние потока у догоняемой
+        дорожки (`tr["stream"]`), не общее с живой; частичной строки нет."""
+        self._fill(tr, STREAM_CATCHUP_S)
+        eof = tr["reader"].eof
+        if tr["pending_n"] or (eof and tr.get("utt") is not None):
+            self._stream_track(key, tr, final=eof, catchup=True)
+        if eof and not tr["pending_n"] and tr.get("utt") is None:
+            tr["done"] = True
+            tr["reader"].close()
+            tr.pop("stream", None)
 
     def _cpu_threads(self, n: int | None) -> None:
         """Потоки torch распознавания (None — обычные); у кого их нет — ничего."""

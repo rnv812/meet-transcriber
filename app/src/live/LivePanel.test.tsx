@@ -541,3 +541,24 @@ test("образец есть или микрофон не делится — с
   act(() => liveStream().emit("state", { digest: "", hints: [], status: null, mic: { split: false, owner_profile: false } }));
   expect(screen.queryByRole("note", { name: "Образец голоса" })).toBeNull();
 });
+
+test("свёрнутая: текст, который ещё произносится, — одной серой строкой вместо последней реплики", () => {
+  render(<LivePanel endpoint={ep} />);
+  act(() => bus().emit("state", snap(status())));
+  act(() => {
+    liveStream().emit("line", { t: 1, speaker: "Демьян", text: "первая" }, 0);
+    liveStream().emit("line_partial", { track: "mic", speaker: "Вы", text: "я думаю", t: 3 });
+    liveStream().emit("line_partial", { track: "sys", speaker: "Собеседник", text: "добрый", t: 4 });
+  });
+  const said = screen.getByText("добрый");
+  expect(said.closest(".live-last__text")).toHaveClass("live-last__partial");
+  expect(screen.queryByText("я думаю")).toBeNull();
+  expect(screen.queryByText("первая")).toBeNull();
+  act(() => {
+    liveStream().emit("line", { t: 4, speaker: "Собеседник", text: "Добрый день." }, 1);
+    liveStream().emit("line_partial", { track: "sys", text: "" });
+  });
+  expect(screen.getByText("я думаю")).toBeInTheDocument();
+  act(() => liveStream().emit("line_partial", { track: "mic", text: "" }));
+  expect(screen.getByText("Добрый день.")).toBeInTheDocument();
+});

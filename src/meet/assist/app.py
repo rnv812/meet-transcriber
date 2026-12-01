@@ -971,6 +971,8 @@ def _run_assist(out_root, window_seconds, hotwords, task, vault, port,
                         # Имена голосов задним числом и спрятанные дубли — в
                         # шину (SSE `voices`).
                         on_relabel=bus.relabel, on_hide=bus.hide,
+                        # Текст, который ещё произносится (поток GigaAM-v4), — окну.
+                        on_partial=bus.partial,
                         live_dedupe=cfg.asr.mic_dedupe and cfg.asr.live_mic_dedupe,
                         voice_matcher=matcher,
                         text_fixes=live_asr.TextFixes.from_settings(hotwords, latin=True),

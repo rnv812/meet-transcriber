@@ -224,7 +224,7 @@ export function ChatWorkspace({ live, chat, view, disabled = false, place = "pan
               <ol className="live-feed chat-ws__feed" role="log" aria-label="Лента встречи">
                 <li className="live-feed__empty muted">{ASR_LOADING}</li>
               </ol>
-            ) : <LiveFeed lines={live.lines} className="chat-ws__feed" focus={view.focus} />}
+            ) : <LiveFeed lines={live.lines} partial={live.partial} className="chat-ws__feed" focus={view.focus} />}
           </section>
         )}
         {!hidden && (

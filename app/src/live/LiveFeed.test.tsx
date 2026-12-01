@@ -153,3 +153,43 @@ test("нумерованные подписи собеседников — с п
   expect(screen.getByText("Демьян")).not.toHaveAttribute("aria-description");
   expect(screen.getAllByRole("listitem")).toHaveLength(3); // подсказка — не строка ленты
 });
+
+test("частичная строка дорожки — серой строкой под лентой, итоговая встаёт на её место", () => {
+  const sys = { track: "sys", speaker: "Собеседник", text: "добрый де", t: 75 };
+  const { rerender } = render(<LiveFeed lines={[line(0)]} partial={[sys]} />);
+  const row = screen.getByText("добрый де").closest("li")!;
+  expect(row).toHaveClass("live-feed__partial");
+  expect(row).toHaveAttribute("aria-hidden", "true"); // не объявляется в aria-live ленты
+  expect(row).toHaveTextContent("01:15");
+  expect(row).toHaveTextContent("Собеседник");
+  const items = screen.getByRole("log").querySelectorAll("li");
+  expect(items[items.length - 1]).toBe(row);
+  rerender(<LiveFeed lines={[line(0), { t: 75, speaker: "Собеседник", text: "Добрый день.", id: null }]} partial={[]} />);
+  expect(screen.queryByText("добрый де")).not.toBeInTheDocument();
+  const rows = screen.getByRole("log").querySelectorAll("li");
+  expect(rows[rows.length - 1]).toHaveTextContent("Добрый день.");
+  expect(rows[rows.length - 1]).not.toHaveClass("live-feed__partial");
+});
+
+test("частичные строки двух дорожек не смешиваются; без них лента как раньше", () => {
+  const { rerender } = render(<LiveFeed lines={[line(0)]} partial={[
+    { track: "mic", speaker: "Вы", text: "я думаю", t: 80 },
+    { track: "sys", speaker: "Собеседник", text: "добрый", t: 75 },
+  ]} />);
+  const partial = [...screen.getByRole("log").querySelectorAll("li.live-feed__partial")];
+  expect(partial.map((li) => li.textContent)).toEqual(["01:15Собеседникдобрый", "01:20Выя думаю"]);
+  rerender(<LiveFeed lines={[line(0)]} />);
+  expect(screen.getByRole("log").querySelectorAll("li.live-feed__partial")).toHaveLength(0);
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
+test("частичная строка не считается новой репликой и не тянет прокрученную вверх ленту", () => {
+  const { rerender } = render(<LiveFeed lines={[line(0)]} />);
+  const feed = screen.getByRole("log");
+  fakeScroll(feed, { scrollHeight: 500, clientHeight: 200 });
+  feed.scrollTop = 100;
+  fireEvent.scroll(feed);
+  rerender(<LiveFeed lines={[line(0)]} partial={[{ track: "sys", speaker: "Собеседник", text: "добрый", t: 61 }]} />);
+  expect(feed.scrollTop).toBe(100);
+  expect(screen.queryByText(/новых|новая/)).not.toBeInTheDocument();
+});

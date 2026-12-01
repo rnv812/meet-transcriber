@@ -362,7 +362,7 @@ function ClassicWorkspace({ live, view, onAsk, disabled = false, onAskHint, plac
     </div>
   );
 
-  const feed = <LiveFeed lines={live.lines} className="live-ws__feed" focus={focus} />;
+  const feed = <LiveFeed lines={live.lines} partial={live.partial} className="live-ws__feed" focus={focus} />;
   const catchup = live.catchup?.active ? <CatchupNote catchup={live.catchup} /> : null;
   const summary = <LiveSummary summary={live.summary} fresh={fresh} />;
   const hints = (

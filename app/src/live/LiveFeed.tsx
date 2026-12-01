@@ -6,6 +6,7 @@ import { clock, plural } from "../lib/format";
 import { Button } from "../ui/Button";
 import { Tip } from "../ui/Tip";
 import "./live.css";
+import type { LinePartial } from "./types";
 import type { FeedLine } from "./useLive";
 
 /** Насколько от низа ещё считается «внизу»: доли пикселей и последняя строка. */
@@ -24,6 +25,12 @@ function sameLine(a: FeedLine, b: FeedLine): boolean {
   if (a.id != null || b.id != null) return a.id === b.id;
   return a.t === b.t && a.text === b.text;
 }
+
+const NO_PARTIAL: LinePartial[] = [];
+
+/** Частичные строки по времени начала (без времени — в конце). */
+const byStart = (partial: LinePartial[]) =>
+  [...partial].sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
 
 /** Переход к моменту встречи: секунды записи; `seq` различает повторные щелчки. */
 export type FeedFocus = { t: number; seq: number };
@@ -44,11 +51,17 @@ export function lineAt(lines: FeedLine[], t: number): FeedLine | undefined {
  * вернулся вниз — следит снова. Пока не следит, новые реплики считаются:
  * «↓ N новых» внизу ленты (0.5) возвращает вниз. `focus` — перейти к реплике
  * момента и ненадолго её подсветить (слежение за низом при этом выключается).
+ *
+ * `partial` — текст, который ещё произносится (поток GigaAM-v4): серой
+ * строкой на дорожку под лентой, итоговая строка встаёт на её место. Новой
+ * репликой не считается и в `aria-live` ленты не входит; ленту, прокрученную
+ * вверх, не тянет вниз.
  */
-export function LiveFeed({ lines, className = "", focus = null }: {
+export function LiveFeed({ lines, className = "", focus = null, partial = NO_PARTIAL }: {
   lines: FeedLine[];
   className?: string;
   focus?: FeedFocus | null;
+  partial?: LinePartial[];
 }) {
   const box = useRef<HTMLOListElement>(null);
   const follow = useRef(true);
@@ -81,6 +94,12 @@ export function LiveFeed({ lines, className = "", focus = null }: {
     if (el && follow.current) el.scrollTop = el.scrollHeight;
     else if (added > 0) setUnseen((n) => n + added);
   }, [lines]);
+
+  // Частичная строка выросла — следящая лента остаётся внизу (счётчик новых не растёт).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && follow.current && partial.length) el.scrollTop = el.scrollHeight;
+  }, [partial]);
 
   // Ленту сузили или сделали ниже (разделитель областей, окно): строки
   // переносятся, высота растёт без новых строк — следящая лента остаётся внизу.
@@ -119,7 +138,7 @@ export function LiveFeed({ lines, className = "", focus = null }: {
   const feed = (
     <ol ref={box} className={`live-feed ${className}`.trim()} role="log" aria-label="Лента встречи"
       onScroll={onScroll}>
-      {lines.length === 0 && <li className="live-feed__empty muted">Реплики появятся, как только их расшифрует ассистент</li>}
+      {lines.length === 0 && partial.length === 0 && <li className="live-feed__empty muted">Реплики появятся, как только их расшифрует ассистент</li>}
       {lines.map((l, k) => (
         // Ключ — номер строки: при обрезке начала ленты остальные строки не пересоздаются.
         <li key={l.id ?? `i${k}`} className={`live-feed__line${l === target ? " is-target" : ""}`}>
@@ -131,6 +150,15 @@ export function LiveFeed({ lines, className = "", focus = null }: {
               </Tip>
             )}
             {l.text}
+          </span>
+        </li>
+      ))}
+      {byStart(partial).map((p) => (
+        <li key={`partial-${p.track}`} className="live-feed__line live-feed__partial" aria-hidden="true">
+          <span className="live-feed__t num">{p.t === null ? "" : clock(p.t)}</span>
+          <span className="live-feed__text">
+            {p.speaker && <span className="live-feed__who">{p.speaker}</span>}
+            {p.text}
           </span>
         </li>
       ))}

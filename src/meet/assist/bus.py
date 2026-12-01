@@ -22,6 +22,10 @@ class TranscriptBus:
     Записи не правятся на месте — заменяются копией: другой поток может как
     раз сериализовать прежнюю.
 
+    `partial(track, …)` — текст дорожки, который ещё произносится (поток
+    GigaAM-v4): не строка шины, его не видят `since`/`entries_since`, а значит
+    ни агент, ни журнал; `partials()` — состояние для SSE `event: line_partial`.
+
     `session` — метка этой шины (этого ассистента): номера строк и спрятанные
     у нового ассистента в той же записи начинаются заново, окно по метке
     отличает их от прежних.
@@ -38,6 +42,8 @@ class TranscriptBus:
         self._voices: dict[str, str] = {}
         self._hidden: set[int] = set()
         self._voices_rev = 0
+        self._partials: dict[str, dict] = {}
+        self._partials_rev = 0
         self.session = secrets.token_hex(4)
         self.changed = changed if changed is not None else Notifier()
 
@@ -86,6 +92,21 @@ class TranscriptBus:
             self._voices_rev += 1
         self.changed.notify()
         return True
+
+    def partial(self, track: str, speaker: str, text: str, t: float | None = None) -> None:
+        """Частичная строка дорожки (`sys`, `mic`) на сейчас; пустой текст — убрать."""
+        with self._lock:
+            if text:
+                self._partials[track] = {"track": track, "speaker": speaker, "text": text, "t": t}
+            elif self._partials.pop(track, None) is None:
+                return
+            self._partials_rev += 1
+        self.changed.notify()
+
+    def partials(self) -> tuple[int, dict[str, dict]]:
+        """(rev, {дорожка: {"track", "speaker", "text", "t"}}) — состояние, не дельта."""
+        with self._lock:
+            return self._partials_rev, dict(self._partials)
 
     def voices(self) -> tuple[int, dict[str, str], list[int]]:
         """(rev, {голос: подпись}, номера спрятанных строк) — состояние, не дельта."""

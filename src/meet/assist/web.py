@@ -72,6 +72,10 @@ SSE для чата (без `id:`): `chat_snapshot` (`GET /chat` — при по
 "op":"add","message"}` | `{"seq","op":"patch","id","set"}`; `add` скрытых
 записей не шлётся), `chat_partial` (`{"id","text"}`), `agent` (`view()`
 агента).
+
+SSE `line_partial` (без `id:`): текст дорожки, который ещё произносится
+(поток GigaAM-v4) — `{"track","speaker","text","t"}`, пустой `text` — убрать;
+при подключении — то, что сейчас на экране. Строкой ленты он не становится.
 """
 
 import asyncio
@@ -1166,6 +1170,8 @@ def build_app(state) -> web.Application:
         signal = _signal(state)
         voices_of = getattr(state.bus, "voices", None)
         sent_voices = None  # при подключении — всегда (новый ассистент: карта пуста)
+        partials_of = getattr(state.bus, "partials", None)
+        sent_lines_rev, shown_partials = None, {}  # частичные строки, которые видит окно
         chat_cursor = None  # чат агента: при подключении — снимок `chat_snapshot`
         # Клиент закрыл вкладку → ConnectionResetError (в т.ч. наследник
         # aiohttp.ClientConnectionResetError). Тихо завершаем хендлер без
@@ -1235,6 +1241,16 @@ def build_app(state) -> web.Application:
                     await resp.write(_event("line", entry, event_id=i))
                     wrote = True
                 cursor = size
+                if partials_of is not None:
+                    # После строк: итоговая строка встаёт раньше, чем уходит частичная.
+                    rev, now = partials_of()
+                    if rev != sent_lines_rev:
+                        for track in sorted(set(now) | set(shown_partials)):
+                            if now.get(track) != shown_partials.get(track):
+                                await resp.write(_event("line_partial",
+                                                        now.get(track) or {"track": track, "text": ""}))
+                                wrote = True
+                        sent_lines_rev, shown_partials = rev, now
                 if signal is None:
                     await asyncio.sleep(POLL_S)
                     continue

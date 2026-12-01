@@ -11,6 +11,14 @@
 участки речи находит Silero один раз на дорожку — все модели получают одни и те
 же куски. Модели при необходимости скачиваются в папку моделей Meet.
 
+`--stream` — замер живого потока: обе дорожки записи идут в потоковую модель
+одновременно, пакетами по такту живого режима (0,25 с), отрезок закрывается в
+паузе между участками речи (как у живого режима). Итог — сколько секунд
+распознавания ушло на секунду встречи (две дорожки вместе): меньше 1 — поток
+успевает за реальным временем. Код выхода 1 — на процессоре не успевает.
+
+    PYTHONPATH=src <движок>/Scripts/python scripts/bench_gigaam.py папка_записи --stream
+
 В вывод — только числа: длительность звука, секунд распознавания на секунду
 звука, число слов, доля слов, отличающихся от первой модели списка, и
 отношение скорости каждой модели к первой. Текст встреч никуда не выводится и
@@ -86,6 +94,80 @@ def _devices(wanted: list[str]) -> list[str]:
     return out
 
 
+def _packet_ends(regions: list[tuple[float, float]], step_s: float) -> set[int]:
+    """Номера пакетов, после которых отрезок закрывается: пакет, в котором
+    кончился участок речи (дальше пауза)."""
+    return {int(end / step_s) for _start, end in regions}
+
+
+def bench_stream(recording: Path, name: str, devices: list[str], step_s: float,
+                 seconds: float | None) -> int:
+    """Две дорожки записи — в потоковую модель одновременно, по пакету каждой
+    дорожки на такт (см. модуль). → 1, если на процессоре не успевает."""
+    import numpy as np
+    import torch
+
+    from meet import audio, gigaam_asr, live_asr, memory
+
+    code = 0
+    with tempfile.TemporaryDirectory(prefix="meet-bench-stream-") as td:
+        tracks = []
+        for k, track in enumerate(_tracks(recording), 1):
+            wav = audio.to_wav16k(track, Path(td) / f"t{k}.wav")
+            samples, sr = gigaam_asr._read_wav(wav)
+            data = samples.astype(np.float32) / 32768.0
+            if seconds:
+                data = data[: int(seconds * sr)]
+            regions = gigaam_asr.speech_regions(data, sr)
+            tracks.append((data, _packet_ends(regions, step_s)))
+        if not tracks:
+            print("в записи нет дорожек")
+            return 2
+        sr = gigaam_asr.SAMPLE_RATE
+        n = int(step_s * sr)
+        total_s = max(len(d) for d, _ in tracks) / sr
+        for device in devices:
+            model = gigaam_asr.load(name, device)
+            if device == "cpu":
+                torch.set_num_threads(live_asr._default_threads())
+            streams = [live_asr.make_stream(model) for _ in tracks]
+            noise = np.random.default_rng(0).normal(0, 0.05, sr).astype(np.float32)
+            streams[0].partial(noise)  # прогрев
+            streams[0].flush()
+            streams[0].reset()
+            times: list[float] = []
+            words = 0
+            started = time.perf_counter()
+            packets = max((len(d) + n - 1) // n for d, _ in tracks)
+            for i in range(packets):
+                for stream, (data, ends) in zip(streams, tracks):
+                    packet = data[i * n:(i + 1) * n]
+                    if not len(packet):
+                        continue
+                    t0 = time.perf_counter()
+                    _text, got = stream.partial(packet)
+                    words += len(got)
+                    if i in ends or (i + 1) * n >= len(data):
+                        _text, got = stream.flush()
+                        words += len(got)
+                        stream.reset()
+                    times.append(time.perf_counter() - t0)
+            spent = time.perf_counter() - started
+            rate = spent / max(total_s, 1e-9)
+            times.sort()
+            p90 = times[min(len(times) - 1, int(len(times) * 0.9))] if times else 0.0
+            print(f"поток {device} {name}, дорожек {len(tracks)}, пакет {step_s:.2f} с, "
+                  f"контекст {live_asr.STREAM_CONTEXT_MS} мс: встреча {total_s:.0f} с, "
+                  f"распознавание {spent:.1f} с, {rate:.3f} с на секунду встречи, "
+                  f"пакет p90 {p90 * 1000:.0f} мс, max {times[-1] * 1000 if times else 0:.0f} мс, "
+                  f"слов {words} — {'успевает' if rate < 1 else 'не успевает'}")
+            if device == "cpu" and rate >= 1:
+                code = 1
+            del streams, model
+            memory.release(sys.modules.get("torch"))
+    return code
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("paths", nargs="*", help="папки записей или звуковые файлы")
@@ -93,6 +175,11 @@ def main(argv=None) -> int:
     parser.add_argument("--models", nargs="+", default=["v3_e2e_rnnt", "v4_rnnt"],
                         help="модели GigaAM; первая — эталон для сравнения")
     parser.add_argument("--devices", nargs="+", default=["cpu", "cuda"])
+    parser.add_argument("--stream", action="store_true",
+                        help="замер живого потока на двух дорожках первой записи")
+    parser.add_argument("--step", type=float, default=0.25, help="пакет потока, секунды")
+    parser.add_argument("--seconds", type=float, default=None,
+                        help="поток: только первые столько секунд записи")
     args = parser.parse_args(argv)
 
     from meet import audio, gigaam_asr, memory
@@ -105,6 +192,9 @@ def main(argv=None) -> int:
         print("записей нет")
         return 2
     devices = _devices(args.devices)
+    if args.stream:
+        name = next((m for m in args.models if m.startswith("v4")), "v4_rnnt")
+        return bench_stream(recordings[0], name, devices, args.step, args.seconds)
     # (устройство, модель) → [секунд распознавания, секунд звука]
     totals: dict[tuple[str, str], list[float]] = {}
     # (дорожка, устройство) → слова первой модели списка, только в памяти

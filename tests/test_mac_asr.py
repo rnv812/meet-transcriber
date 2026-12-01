@@ -211,7 +211,7 @@ def test_live_follows_the_chosen_model(mac_ready, monkeypatch, tmp_path):
     monkeypatch.setattr(live_asr, "_on_disk", lambda name: True)
     monkeypatch.setattr(gigaam_asr, "downloaded", lambda name: True)
     pick = lambda raw: live_asr.pick(settings.Settings.from_raw({"asr": raw}), log=lambda _l: None)  # noqa: E731
-    assert isinstance(pick({"cpu_backend": "gigaam", "language": "auto"}), live_asr.GigaamLive)
+    assert isinstance(pick({"cpu_backend": "gigaam", "language": "auto"}), (live_asr.GigaamLive, live_asr.GigaamStream))
     assert isinstance(pick({"cpu_backend": "faster-whisper", "cpu_model": LARGE, "language": "en"}), FakeWhisper)
     _mlx_on_disk(monkeypatch, tmp_path, LARGE_MLX)
     live = pick({"cpu_backend": "faster-whisper", "cpu_model": LARGE, "language": "ru"})
