@@ -89,6 +89,7 @@ def test_mic_busy_finds_key_by_exe_suffix(monkeypatch):
     assert watch.mic_busy("Dion.exe") is True
 
 
+@windows_only
 def test_mic_busy_ignores_other_apps(monkeypatch):
     _reg(monkeypatch, {
         "C:#Discord#Discord.exe": {
@@ -115,6 +116,7 @@ def test_mic_busy_false_when_key_exists_but_free(monkeypatch):
     assert watch.mic_busy("Dion.exe") is False
 
 
+@windows_only
 def test_mic_busy_unknown_without_consent_store(monkeypatch):
     class _Broken(_FakeReg):
         def OpenKey(self, root, path):
