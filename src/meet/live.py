@@ -6,6 +6,12 @@ from pathlib import Path
 # Ниже этого RMS окно считаем (почти) тишиной и НЕ замораживаем по нему гейн
 # far-end: иначе тихое стартовое окно навсегда зафиксировало бы gain=1.0.
 CALIBRATION_MIN_RMS = 1e-3
+# Гейн far-end фиксируется по стольким секундам звука, а не по первому куску:
+# поток GigaAM-v4 отдаёт звук кусками по 1 с, и тихий кусок (вдох, шум,
+# конец фразы) давал множитель 10–25 на всю встречу. Речь после него
+# упиралась в потолок, и голоса собеседников не узнавались (live-имена — по
+# эмбеддингам). 5 с — как окно GigaAM-v3, на котором гейн калибровался раньше.
+CALIBRATION_S = 5.0
 
 # Частота, к которой resample_to_16k приводит аудио — в ней считаем сэмпл-офсеты.
 WINDOW_RATE = 16000
@@ -622,16 +628,25 @@ class LiveEngine:
 
         audio = resample_to_16k(mono, tr["rate"])
         if tr["normalize"]:
-            # Гейн far-end калибруем один раз и фиксируем — по первому окну с
-            # реальной энергией (тихое стартовое окно дало бы gain=1.0 на всю
-            # встречу). Мерим по звуку, без доливки тишины: нули паузы
-            # занизили бы RMS. Точная нормализация — в офлайн-проходе.
+            # Гейн far-end калибруем один раз и фиксируем — по первым
+            # CALIBRATION_S секундам звука с реальной энергией (куски тише
+            # CALIBRATION_MIN_RMS в калибровку не идут: тихий старт дал бы
+            # gain=1.0 на всю встречу). До фиксации — по накопленному. Мерим
+            # по звуку, без доливки тишины: нули паузы занизили бы RMS.
+            # Точная нормализация — в офлайн-проходе.
             voiced = audio[audio != 0]
-            rms = float(np.sqrt(np.mean(np.square(voiced)))) if len(voiced) else 0.0
-            if tr["gain"] is None and rms >= CALIBRATION_MIN_RMS:
-                tr["gain"] = compute_gain(voiced)
-            audio = apply_gain(
-                audio, tr["gain"] if tr["gain"] is not None else compute_gain(voiced))
+            gain = tr["gain"]
+            if gain is None:
+                rms = float(np.sqrt(np.mean(np.square(voiced)))) if len(voiced) else 0.0
+                heard = tr.setdefault("calibration", [])
+                if rms >= CALIBRATION_MIN_RMS:
+                    heard.append(voiced)
+                sample = np.concatenate(heard) if heard else voiced
+                gain = compute_gain(sample)
+                if len(sample) >= CALIBRATION_S * WINDOW_RATE:
+                    tr["gain"] = gain
+                    tr.pop("calibration", None)
+            audio = apply_gain(audio, gain)
         return audio
 
     def _deliver(self, fname: str, tr: dict, audio, segs: list, start_s: float,

@@ -87,8 +87,18 @@ def compute_gain(audio: "np.ndarray", target_rms: float = 0.1) -> float:
     return target_rms / rms
 
 
+# Потолок пика после гейна far-end (`apply_gain`): чуть ниже полной шкалы.
+PEAK_MAX = 0.99
+
+
 def apply_gain(audio: "np.ndarray", gain: float) -> "np.ndarray":
-    """Применить множитель с защитой от клиппинга."""
+    """Применить множитель без клиппинга: кусок, пик которого множитель вывел
+    бы за PEAK_MAX, усиливается ровно до PEAK_MAX. Срезанные пики искажают
+    тембр: распознавание текста их переносит, эмбеддинги голоса — нет
+    (сходство с образцом падало с ~0.8 до ~0.5, live-имена не ставились)."""
     import numpy as np
 
-    return np.clip(audio * gain, -1.0, 1.0).astype(np.float32)
+    peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if peak > 0.0:
+        gain = min(gain, PEAK_MAX / peak)
+    return (audio * gain).astype(np.float32)

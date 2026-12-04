@@ -512,8 +512,8 @@ def test_near_silent_first_window_does_not_freeze_gain(tmp_path):
     engine.process_window()
     assert engine._tracks["sys.wav"]["gain"] is None
 
-    # Later loud window: now calibrate and freeze a real gain.
-    buf.push((np.zeros(48000 * 2, dtype=np.int16) + 1000).tobytes())
+    # Later loud window (CALIBRATION_S of sound): now calibrate and freeze a real gain.
+    buf.push((np.zeros(48000 * 2 * 5, dtype=np.int16) + 1000).tobytes())
     engine.process_window()
     assert isinstance(engine._tracks["sys.wav"]["gain"], float)
 
@@ -855,12 +855,37 @@ def test_gain_is_calibrated_on_audio_not_on_padding(tmp_path):
     engine = LiveEngine(tmp_path, fake, speaker_name="Вы")
     engine.register_track("sys.wav", rate=16000, channels=1, normalize=True)
     buf = engine._tracks["sys.wav"]["buffer"]
-    loud = (np.zeros(16000, dtype=np.int16) + 1000).tobytes()
+    loud = (np.zeros(16000 * 5, dtype=np.int16) + 1000).tobytes()
     buf.push_silence(b"\x00" * 16000 * 2 * 3)
     buf.push(loud)
     engine.process_window()
     expected = compute_gain(pcm16_to_float32_mono(loud, 1))
     assert abs(engine._tracks["sys.wav"]["gain"] - expected) < 1e-3
+
+
+def test_gain_is_not_fixed_by_one_quiet_chunk(tmp_path):
+    """Тихий первый кусок (вдох, шум) не фиксирует гейн на всю встречу:
+    гейн встаёт по CALIBRATION_S секундам звука, и громкая речь после тихого
+    куска поднимает его меньше, чем поднял бы один тихий кусок."""
+    from meet.audio import compute_gain, pcm16_to_float32_mono
+    from meet.live import CALIBRATION_S
+
+    fake = FakeTranscriber([[], []])
+    engine = LiveEngine(tmp_path, fake, speaker_name="Вы")
+    engine.register_track("sys.wav", rate=16000, channels=1, normalize=True)
+    buf = engine._tracks["sys.wav"]["buffer"]
+    quiet = (np.zeros(16000, dtype=np.int16) + 100).tobytes()
+    buf.push(quiet)
+    engine.process_window()
+    assert engine._tracks["sys.wav"]["gain"] is None  # 1 с — мало для калибровки
+
+    loud = (np.zeros(int(16000 * CALIBRATION_S), dtype=np.int16) + 3000).tobytes()
+    buf.push(loud)
+    engine.process_window()
+    both = np.concatenate([pcm16_to_float32_mono(quiet, 1), pcm16_to_float32_mono(loud, 1)])
+    gain = engine._tracks["sys.wav"]["gain"]
+    assert abs(gain - compute_gain(both)) < 1e-3
+    assert gain < compute_gain(pcm16_to_float32_mono(quiet, 1)) / 10
 
 
 def test_window_offsets_count_padded_pauses(tmp_path):

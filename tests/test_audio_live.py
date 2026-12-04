@@ -50,3 +50,17 @@ def test_apply_gain_clips_to_unit_range():
     out = apply_gain(loud, 2.0)
     assert out.max() <= 1.0 and out.min() >= -1.0
     assert out.dtype == np.float32
+
+
+def test_apply_gain_does_not_clip_peaks():
+    """Пики не срезаются: кусок, который гейн вывел бы за шкалу, усиливается
+    до потолка целиком — форма сигнала (тембр голоса) не меняется."""
+    wave = np.array([0.1, -0.5, 0.8, -0.2], dtype=np.float32)
+    out = apply_gain(wave, 4.0)
+    assert np.max(np.abs(out)) == pytest.approx(0.99, rel=1e-6)
+    assert np.allclose(out / out[2], wave / wave[2])  # пропорции сохранены
+
+
+def test_apply_gain_keeps_gain_when_no_clipping():
+    quiet = np.array([0.01, -0.02], dtype=np.float32)
+    assert np.allclose(apply_gain(quiet, 3.0), quiet * 3.0)
